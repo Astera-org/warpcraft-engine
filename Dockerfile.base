@@ -1,0 +1,126 @@
+# syntax=docker/dockerfile:1
+# Build from public images with the same Python and lock as the checkout.
+# GPU libraries come from the locked Torch/Warp wheels; the host supplies its
+# NVIDIA driver through the container runtime.
+#
+# Debian packages, the base image's included, are upgraded from one dated
+# snapshot of the Debian archive, so a rebuild installs the same versions.
+# Move DEBIAN_SNAPSHOT forward to take later security updates. A snapshot's
+# security and updates indexes carry a Valid-Until a week out; apt would refuse
+# them once it passed, so that check is off (the snapshot never changes and is
+# still signature-checked).
+ARG DEBIAN_SNAPSHOT=20261206T000000Z
+
+FROM python:3.13.18-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS builder
+ARG DEBIAN_SNAPSHOT
+RUN printf 'APT::Snapshot "%s";\nAcquire::Check-Valid-Until "false";\n' "$DEBIAN_SNAPSHOT" > /etc/apt/apt.conf.d/50snapshot \
+    && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d /uv /usr/local/bin/uv
+ENV UV_PYTHON=python3.13 UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+# Every extra but memory-maze-gen, as a checkout's development install has.
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project \
+    --extra train --extra jax-cuda --extra mesh --extra world-import
+
+# The importer parses SQLite pages through CPython's shared extension. Build
+# the stable upstream fix on this same OS so its public ABI and the rest of the
+# native stack stay unchanged. A real package replaces the old library and
+# records the installed version instead of shadowing an affected system copy.
+FROM builder AS sqlite-runtime-builder
+RUN apt-get update && apt-get install -y --no-install-recommends tcl unzip \
+    && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b https://sqlite.org/2026/sqlite-src-3540100.zip /tmp/sqlite.zip
+RUN <<'SH'
+set -eu
+unzip -q /tmp/sqlite.zip -d /tmp
+cd /tmp/sqlite-src-3540100
+runtime_libdir="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+# Preserve the replaced library's optional APIs and SQL defaults, together
+# with Debian's native-library hardening flags.
+export DEB_BUILD_MAINT_OPTIONS=hardening=+all
+export CFLAGS="$(dpkg-buildflags --get CFLAGS)"
+export LDFLAGS="$(dpkg-buildflags --get LDFLAGS) -Wl,-soname,libsqlite3.so.0"
+export CPPFLAGS="$(dpkg-buildflags --get CPPFLAGS) \
+  -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_UNLOCK_NOTIFY \
+  -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS4 \
+  -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_DBPAGE_VTAB -DSQLITE_ENABLE_STMTVTAB \
+  -DSQLITE_SECURE_DELETE -DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_SOUNDEX \
+  -DSQLITE_DEFAULT_AUTOVACUUM=0 -DSQLITE_DEFAULT_RECURSIVE_TRIGGERS=0 \
+  -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_MAX_FUNCTION_ARG=127"
+./configure --prefix=/usr --libdir="$runtime_libdir" --disable-static --disable-readline --disable-tcl --enable-fts5 --enable-rtree --enable-session --enable-update-limit
+make -j2
+make DESTDIR=/tmp/sqlite-package install
+# Only the shared runtime belongs in this package, not the CLI or headers.
+rm -rf /tmp/sqlite-package/usr/bin /tmp/sqlite-package/usr/include /tmp/sqlite-package/usr/share
+rm -rf "/tmp/sqlite-package$runtime_libdir/pkgconfig"
+rm -f "/tmp/sqlite-package$runtime_libdir/libsqlite3.so" "/tmp/sqlite-package$runtime_libdir/libsqlite3.la"
+find "/tmp/sqlite-package$runtime_libdir" -type f -name 'libsqlite3.so*' -exec strip --strip-unneeded {} +
+mkdir -p /tmp/sqlite-package/DEBIAN /tmp/sqlite-package/usr/share/doc/libsqlite3-0
+printf '%s\n' \
+  'Package: libsqlite3-0' 'Source: sqlite3' 'Version: 3.54.1-0warpcraft1' \
+  "Architecture: $(dpkg --print-architecture)" \
+  'Maintainer: WarpCraft contributors' 'Depends: libc6 (>= 2.41)' \
+  'Description: SQLite shared runtime built from the pinned upstream release' \
+  > /tmp/sqlite-package/DEBIAN/control
+printf '%s\n' 'activate-noawait ldconfig' > /tmp/sqlite-package/DEBIAN/triggers
+printf '%s\n' \
+  'SQLite 3.54.1 is dedicated to the public domain by its authors.' \
+  'Source: https://sqlite.org/2026/sqlite-src-3540100.zip' \
+  'SHA256: 387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b' \
+  'Terms: https://sqlite.org/copyright.html' \
+  > /tmp/sqlite-package/usr/share/doc/libsqlite3-0/copyright
+(cd /tmp/sqlite-package && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+dpkg-deb --root-owner-group --build /tmp/sqlite-package /tmp/libsqlite3-runtime.deb
+SH
+
+FROM python:3.13.18-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS runtime-files
+ARG DEBIAN_SNAPSHOT
+COPY --from=sqlite-runtime-builder /tmp/libsqlite3-runtime.deb /tmp/libsqlite3-runtime.deb
+# The runtime runs as an unprivileged user (UID 10001) whose home holds the
+# Warp and CUDA compiler caches. Those cache directories exist, owned by that
+# user, so a volume mounted on them takes the same ownership. arm64 has no
+# /lib64; an empty one lets the flattening stage below copy the same
+# directories on every architecture.
+RUN printf 'APT::Snapshot "%s";\nAcquire::Check-Valid-Until "false";\n' "$DEBIAN_SNAPSHOT" > /etc/apt/apt.conf.d/50snapshot \
+    && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends libstdc++6 libgomp1 \
+    && dpkg -i /tmp/libsqlite3-runtime.deb && ldconfig \
+    && python3 -c 'import sqlite3; assert sqlite3.sqlite_version == "3.54.1", sqlite3.sqlite_version' \
+    && rm -f /tmp/libsqlite3-runtime.deb /var/lib/dpkg/status-old /etc/apt/apt.conf.d/50snapshot \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 warpcraft \
+    && useradd --system --uid 10001 --gid warpcraft --create-home --home-dir /home/warpcraft \
+        --shell /usr/sbin/nologin warpcraft \
+    && install -d -o warpcraft -g warpcraft /home/warpcraft/.cache /home/warpcraft/.cache/warp \
+        /home/warpcraft/.nv /home/warpcraft/.nv/ComputeCache \
+    && mkdir -p /lib64
+WORKDIR /app
+COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app/pyproject.toml /app/uv.lock ./
+
+# Copy the refreshed filesystem, including package and license records, without
+# retaining superseded OS files in lower layers. uv stays in the builder;
+# runtime commands execute the installed Python directly.
+FROM scratch AS runtime
+COPY --from=runtime-files /app /app
+COPY --from=runtime-files /usr /usr
+COPY --from=runtime-files /etc /etc
+COPY --from=runtime-files /var /var
+COPY --from=runtime-files /bin /bin
+COPY --from=runtime-files /sbin /sbin
+COPY --from=runtime-files /lib /lib
+COPY --from=runtime-files /lib64 /lib64
+COPY --from=runtime-files /home /home
+# Cache and temporary directories start empty with their normal permissions.
+# Refresh /tmp's timestamp so snapshot builders record the directory even when
+# they preserved an identical empty directory between stages.
+RUN mkdir -p /root /tmp && chmod 700 /root && chmod 1777 /tmp && touch /tmp
+ENV PATH="/app/.venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    LANG=C.UTF-8 \
+    NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=compute,utility
+WORKDIR /app
+USER warpcraft
+CMD ["python3"]

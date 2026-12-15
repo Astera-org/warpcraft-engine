@@ -1,0 +1,49 @@
+{
+  "format_version": 1,
+  "upstream": "https://github.com/NM512/r2dreamer",
+  "upstream_reference_revision": "3eb55c61ab6af6a048dbcfde7f1fd1a2e50042d9",
+  "historical_import_revision": "unknown",
+  "audit_date": "2026-11-30",
+  "audit_basis": "Current maintained source reconstructed from this verified MIT baseline and the complete local patch; this does not assert the unknown historical import revision.",
+  "upstream_source_paths": {
+    "tools.py": "tools.py",
+    "dreamer.py": "dreamer.py",
+    "distributions.py": "distributions.py",
+    "networks.py": "networks.py",
+    "rssm.py": "rssm.py",
+    "buffer.py": "buffer.py",
+    "trainer.py": "trainer.py",
+    "optim/__init__.py": "optim/__init__.py",
+    "optim/laprop.py": "optim/laprop.py",
+    "optim/agc.py": "optim/agc.py",
+    "UPSTREAM_LICENSE": "LICENSE"
+  },
+  "upstream_sha256": {
+    "tools.py": "e9fa158c209426d71c1552f878fadb1a69056f630345ca3941ce83c328434644",
+    "dreamer.py": "7114e03ce5a0d4abe500823de7d7f7bedddfbd0fff5323c19251ba8e0d4a7547",
+    "distributions.py": "adf1107fc999e2f61a92609b7c00c0db3e7fc7cf488e5f1e42d6150a58c3543d",
+    "networks.py": "14a440a237fc0a2f1e386d9496202009e81804a97b3c79a6c4136784e61cd04c",
+    "rssm.py": "9fd1171c39cad2faa7edb3065bdd36b5d39fad343a00e358636a72c8473001f6",
+    "buffer.py": "433971c610f3de9fc2b6d3d696e3641b68fd82e4088278988ef808b64dd734cc",
+    "trainer.py": "eba00f5073437382b54694b5019225de82115dd2e7cc1736206a48fc04c5f557",
+    "optim/__init__.py": "64fd47e3c2c5ce891644e87fa9a2e97506a747ca8775cfc052cc2861d355c957",
+    "optim/laprop.py": "cc3e32a7eb3ffe013f325769ded7116ab7fd52a2089be10bc85222fe3c4dc579",
+    "optim/agc.py": "467b656733a8a5265368c3542455e6972c167a0f343487069fd20babfdba64fa",
+    "UPSTREAM_LICENSE": "7e1ce99025ffb2b0609f6f430eb2708713e6fb96dc9e4f20c9b2a0ae005967fe"
+  },
+  "local_sha256": {
+    "tools.py": "0577d068a8ff772ebe665ad375d04dfc08f295f3954437b1de10c0d176d488c0",
+    "dreamer.py": "e007a52f8ad02222b3c6340e2948e9d658df416b4741a03f2ff81bcdda65359d",
+    "__init__.py": "9e3e3e02e7847fc0d00fc838c533e0987e38f1e863937e6b2198b02c148a0940",
+    "distributions.py": "0b6380ac9f69ab1244207d3abcacf3354517a3a4f7671f0c338093a2593c40c3",
+    "networks.py": "672132cd038c5d850510ff76c3984d6619ef66a555bbd02cb6b841382054756f",
+    "rssm.py": "0cd2c37c75dc3dfe24bf886034806e1217a945dec18d9294262d353edbfcac0f",
+    "buffer.py": "279c8c6da7a8930edbc619ce10f2861974e0bae53c2cb0de0dd2bd514f04e0d3",
+    "trainer.py": "43546c361576daa0e88e03973f0efeea20041f2c6ca4c0595ec9c68b59c89f7c",
+    "optim/__init__.py": "64fd47e3c2c5ce891644e87fa9a2e97506a747ca8775cfc052cc2861d355c957",
+    "optim/laprop.py": "874e60399eab4e0108792941db98fe08720bfe13efe1310a810650bacc479491",
+    "optim/agc.py": "467b656733a8a5265368c3542455e6972c167a0f343487069fd20babfdba64fa",
+    "UPSTREAM_LICENSE": "7e1ce99025ffb2b0609f6f430eb2708713e6fb96dc9e4f20c9b2a0ae005967fe"
+  },
+  "patch_sha256": "a669312cc4a1c506f42a4be2566dd6fb902560ab6f67f0dc334cd8de429fbdb4"
+}

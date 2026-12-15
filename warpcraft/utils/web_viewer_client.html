@@ -1,0 +1,2110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewer-ws-port-offset" content="__VIEWER_WS_PORT_OFFSET__">
+<title>warpcraft Viewer</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    background: #1a1a2e;
+    color: #e0e0e0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    overflow-y: auto;
+}
+h1 {
+    font-size: 1.2rem;
+    font-weight: 400;
+    margin-bottom: 8px;
+    color: #8888bb;
+    letter-spacing: 0.1em;
+}
+#status {
+    font-size: 0.75rem;
+    color: #666;
+    margin-bottom: 8px;
+    height: 1.2em;
+}
+#canvas-wrap {
+    position: relative;
+    border: 2px solid #333;
+    border-radius: 4px;
+    overflow: hidden;
+    cursor: default;
+}
+#canvas-wrap.pointer-locked {
+    cursor: none;
+}
+#console-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    width: 512px;
+    max-width: 90vw;
+}
+#mouse-toggle-btn svg {
+    flex-shrink: 0;
+    opacity: 0.5;
+    transition: opacity 0.15s;
+}
+#mouse-toggle-btn.on svg {
+    opacity: 1;
+}
+#settings-anchor {
+    position: relative;
+    display: inline-flex;
+}
+#settings-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #111122;
+    border: 1px solid #333;
+    border-radius: 5px;
+    color: #888;
+    font-family: inherit;
+    font-size: 0.7rem;
+    padding: 5px 10px 5px 8px;
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s;
+}
+#settings-btn:hover {
+    color: #cfcfe8;
+    border-color: #4a4a7a;
+}
+#settings-panel {
+    display: none;
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: 0;
+    z-index: 20;
+    flex-direction: column;
+    gap: 12px;
+    background: rgba(12, 12, 24, 0.96);
+    border: 1px solid #333;
+    border-radius: 7px;
+    padding: 12px;
+    width: 420px;
+    font-size: 0.72rem;
+    color: #aaa;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+#settings-panel.active {
+    display: flex;
+}
+.cd-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: #0d0d1a;
+    border: 1px solid #26264a;
+    border-radius: 6px;
+    padding: 9px 10px;
+}
+.cd-title {
+    color: #cfcfe8;
+    font-size: 0.7rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    border-bottom: 1px solid #26264a;
+    padding-bottom: 5px;
+    margin-bottom: 1px;
+}
+.cd-toggle {
+    flex: none;
+    width: 66px;
+    gap: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #111122;
+    border: 1px solid #333;
+    border-radius: 5px;
+    color: #888;
+    font-family: inherit;
+    font-size: 0.72rem;
+    padding: 5px 4px;
+    cursor: pointer;
+}
+.cd-toggle:hover {
+    border-color: #555;
+}
+.cd-toggle.on {
+    color: #8c8;
+    border-color: #5a8a5a;
+    background: #111a11;
+}
+.cd-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.cd-row > input[type="range"] {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 20px;
+    margin: 0;
+    background: none;
+    -webkit-appearance: none;
+    appearance: none;
+    cursor: pointer;
+}
+.cd-row > input[type="range"]::-webkit-slider-runnable-track {
+    height: 4px;
+    background: #333;
+    border-radius: 2px;
+}
+.cd-row > input[type="range"]::-moz-range-track {
+    height: 4px;
+    background: #333;
+    border-radius: 2px;
+}
+.cd-row > input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    margin-top: -4.5px;
+    border-radius: 50%;
+    background: #cfcfe8;
+    border: 1px solid #5a8a5a;
+    cursor: pointer;
+}
+.cd-row > input[type="range"]::-moz-range-thumb {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #cfcfe8;
+    border: 1px solid #5a8a5a;
+    cursor: pointer;
+}
+.cd-val {
+    flex: none;
+    width: 76px;
+    text-align: left;
+    font-family: monospace;
+    color: #999;
+    font-size: 0.68rem;
+}
+.cd-range {
+    flex: 1 1 0;
+    min-width: 0;
+    position: relative;
+    height: 20px;
+}
+.cd-range-val {
+    flex: none;
+    width: 76px;
+    text-align: left;
+    font-family: monospace;
+    color: #999;
+    font-size: 0.66rem;
+    line-height: 1.3;
+}
+.cd-dim {
+    opacity: 0.35;
+}
+.cd-row > input[type="range"]:disabled,
+.cd-range input[type="range"]:disabled {
+    cursor: default;
+}
+.cd-row > input[type="range"]:disabled::-webkit-slider-thumb,
+.cd-range input[type="range"]:disabled::-webkit-slider-thumb {
+    background: #555;
+    border-color: #444;
+    cursor: default;
+}
+.cd-row > input[type="range"]:disabled::-moz-range-thumb,
+.cd-range input[type="range"]:disabled::-moz-range-thumb {
+    background: #555;
+    border-color: #444;
+    cursor: default;
+}
+.cd-range-track {
+    position: absolute;
+    top: 8px;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: #333;
+    border-radius: 2px;
+}
+.cd-range-fill {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    background: #5a8a5a;
+    border-radius: 2px;
+}
+.cd-range input[type="range"] {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 20px;
+    margin: 0;
+    background: none;
+    -webkit-appearance: none;
+    appearance: none;
+    pointer-events: none;
+}
+/* min thumb sits on top so it stays grabbable when the two overlap */
+.cd-range input[type="range"]:first-of-type {
+    z-index: 4;
+}
+.cd-range input[type="range"]:last-of-type {
+    z-index: 3;
+}
+.cd-range input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #cfcfe8;
+    border: 1px solid #5a8a5a;
+    cursor: pointer;
+    pointer-events: auto;
+}
+.cd-range input[type="range"]::-moz-range-thumb {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #cfcfe8;
+    border: 1px solid #5a8a5a;
+    cursor: pointer;
+    pointer-events: auto;
+}
+.cd-range input[type="range"]::-moz-range-track {
+    background: none;
+}
+.cd-note {
+    color: #667;
+    font-size: 0.64rem;
+    line-height: 1.5;
+}
+canvas {
+    display: block;
+}
+#crosshair {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+.crosshair-line {
+    position: absolute;
+    background: #fff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75);
+}
+#crosshair.hit .crosshair-line {
+    background: #00ff66;
+}
+.crosshair-left,
+.crosshair-right {
+    width: 8px;
+    height: 2px;
+    top: 50%;
+    margin-top: -1px;
+}
+.crosshair-left {
+    left: calc(50% - 14px);
+}
+.crosshair-right {
+    left: calc(50% + 6px);
+}
+.crosshair-up,
+.crosshair-down {
+    width: 2px;
+    height: 8px;
+    left: 50%;
+    margin-left: -1px;
+}
+.crosshair-up {
+    top: calc(50% - 14px);
+}
+.crosshair-down {
+    top: calc(50% + 6px);
+}
+#overlay {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    font-size: 0.65rem;
+    color: #aaa;
+    pointer-events: none;
+    text-shadow: 1px 1px 2px #000;
+}
+#stage-row {
+    position: relative;
+}
+#minimap {
+    position: absolute;
+    background: rgba(0, 0, 0, 0.35);
+    image-rendering: pixelated;
+    pointer-events: none;
+    display: none;
+}
+#minimap.active {
+    display: block;
+}
+#minimap.mode-corner {
+    top: 6px;
+    right: 6px;
+    width: 132px;
+    height: 132px;
+    border: 1px solid #000;
+    border-radius: 3px;
+}
+#minimap.mode-full {
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    border: none;
+    border-radius: 0;
+}
+#minimap-panel {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    position: absolute;
+    top: 0;
+    left: calc(100% + 10px);
+}
+#minimap-panel.active {
+    display: flex;
+}
+#minimap-mode {
+    display: flex;
+    flex-direction: row;
+}
+#minimap-mode .mode-btn {
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #111122;
+    border: 1px solid #333;
+    color: #777;
+    cursor: pointer;
+    padding: 0;
+}
+#minimap-mode .mode-btn + .mode-btn {
+    border-left: none;
+}
+#minimap-mode .mode-btn:first-child {
+    border-radius: 5px 0 0 5px;
+}
+#minimap-mode .mode-btn:last-child {
+    border-radius: 0 5px 5px 0;
+}
+#minimap-mode .mode-btn:hover {
+    color: #aaa;
+}
+#minimap-mode .mode-btn.on {
+    color: #cfcfe8;
+    border-color: #4a4a7a;
+    background: #1c1c38;
+}
+#minimap-toggles {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.minimap-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #111122;
+    border: 1px solid #333;
+    border-radius: 5px;
+    color: #666;
+    font-size: 0.7rem;
+    font-family: inherit;
+    padding: 5px 10px;
+    cursor: pointer;
+    text-align: left;
+}
+.minimap-toggle:hover {
+    border-color: #555;
+}
+.minimap-toggle.on {
+    color: #cfcfe8;
+    border-color: #4a4a7a;
+    background: #1c1c38;
+}
+#controls-hint {
+    margin-top: 10px;
+    font-size: 0.7rem;
+    color: #555;
+    text-align: center;
+    line-height: 1.6;
+}
+
+/* --- Minecraft-style inventory & hotbar --- */
+.diamond-ui {
+    display: none;
+}
+.diamond-ui.visible {
+    display: block;
+}
+.mc-bar {
+    display: flex;
+    gap: 2px;
+    justify-content: center;
+    margin-top: 6px;
+}
+.mc-bar-label {
+    font-size: 0.9rem;
+    color: #555;
+    text-align: center;
+    margin-top: 4px;
+    margin-bottom: 1px;
+    letter-spacing: 0.05em;
+}
+
+/* Inventory resource cell */
+.inv-cell {
+    width: 88px;
+    height: 88px;
+    background: #1a1a28;
+    border: 2px solid #2a2a3a;
+    border-radius: 3px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+}
+.inv-cell.has-items {
+    border-color: #3a3a50;
+    background: #1e1e32;
+}
+.inv-cell .inv-icon {
+    width: 40px;
+    height: 40px;
+    margin-bottom: 8px;
+}
+img.pixel-icon {
+    image-rendering: pixelated;
+}
+.inv-cell .inv-count {
+    font-size: 0.9rem;
+    font-family: monospace;
+    color: #555;
+    line-height: 1;
+}
+.inv-cell.has-items .inv-count {
+    color: #ccc;
+}
+.inv-cell .inv-label {
+    position: absolute;
+    bottom: -12px;
+    font-size: 0.9rem;
+    color: #444;
+    white-space: nowrap;
+}
+/* Equippable inventory cell */
+.inv-cell.equippable {
+    cursor: pointer;
+    transition: border-color 0.1s, background 0.1s, box-shadow 0.1s;
+}
+.inv-cell.equippable.has-items:hover {
+    border-color: #5a9a5a;
+    background: #2a4a2a;
+}
+.inv-cell.equippable.has-items:active {
+    border-color: #7ac07a;
+    background: #3a6a3a;
+}
+.inv-cell.equipped {
+    border-color: #c0a030;
+    background: #2a2810;
+    box-shadow: 0 0 8px rgba(200, 170, 50, 0.5);
+}
+.inv-cell.equipped:hover {
+    border-color: #e0c040;
+    background: #3a3818;
+}
+
+/* Action hotbar button */
+.mc-btn {
+    width: 88px;
+    height: 88px;
+    background: #1a1a28;
+    border: 2px solid #2a2a3a;
+    border-radius: 3px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+    pointer-events: none;
+    transition: border-color 0.1s, background 0.1s, box-shadow 0.1s;
+    position: relative;
+    opacity: 0.35;
+}
+.mc-btn .mc-icon {
+    width: 40px;
+    height: 40px;
+    margin-bottom: 8px;
+}
+.mc-btn .mc-label {
+    font-size: 0.9rem;
+    font-family: monospace;
+    color: #666;
+    line-height: 1;
+    white-space: nowrap;
+}
+/* Available: can craft / can equip */
+.mc-btn.available {
+    opacity: 1;
+    border-color: #3a6a3a;
+    background: #1a2a1a;
+    cursor: pointer;
+    pointer-events: auto;
+}
+.mc-btn.available .mc-label { color: #8c8; }
+.mc-btn.available:hover {
+    border-color: #5a9a5a;
+    background: #2a4a2a;
+}
+.mc-btn.available:active {
+    border-color: #7ac07a;
+    background: #3a6a3a;
+}
+/* Active: currently equipped tool */
+.mc-btn.active {
+    opacity: 1;
+    border-color: #c0a030;
+    background: #2a2810;
+    box-shadow: 0 0 8px rgba(200, 170, 50, 0.5);
+    cursor: pointer;
+    pointer-events: auto;
+}
+.mc-btn.active .mc-label { color: #e0d060; }
+.mc-btn.active:hover {
+    border-color: #e0c040;
+    background: #3a3818;
+}
+/* Fired flash */
+.mc-btn.fired {
+    border-color: #7ac07a !important;
+    background: #3a6a3a !important;
+    transition: none;
+}
+.slot-actions {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: flex;
+    gap: 4px;
+}
+.slot-drop {
+    width: 20px;
+    height: 20px;
+    border: 1px solid #444;
+    border-radius: 3px;
+    background: #14141f;
+    color: #b9a58a;
+    font-size: 0.75rem;
+    line-height: 1;
+    cursor: pointer;
+}
+.slot-drop:hover {
+    background: #2a1d1a;
+    border-color: #8a5a40;
+}
+.slot-drop.hidden {
+    visibility: hidden;
+    pointer-events: none;
+}
+#globo-inventory-bar {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: 6px;
+}
+#globo-inventory-bar .inv-cell,
+#globo-inventory-bar .mc-btn {
+    width: 72px;
+    height: 72px;
+    flex: 0 0 72px;
+}
+#globo-inventory-bar .inv-cell .inv-icon,
+#globo-inventory-bar .mc-btn .mc-icon {
+    width: 34px;
+    height: 34px;
+    margin-bottom: 6px;
+}
+#globo-inventory-bar .inv-cell .inv-label,
+#globo-inventory-bar .mc-btn .mc-label {
+    font-size: 0.75rem;
+}
+
+/* Separator between groups */
+.mc-sep {
+    width: 6px;
+}
+
+#action-log {
+    margin-top: 4px;
+    width: 512px;
+    height: 150px;
+    overflow-y: auto;
+    background: #111122;
+    border: 1px solid #333;
+    border-radius: 4px;
+    padding: 6px 10px;
+    font-size: 0.7rem;
+    font-family: monospace;
+    color: #8c8;
+    line-height: 1.5;
+}
+#action-log .log-line {
+    border-bottom: 1px solid #222;
+    padding: 2px 0;
+}
+#action-log .log-time {
+    color: #666;
+    margin-right: 6px;
+}
+#console-input-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+#console-dropdown {
+    display: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 4px);
+    z-index: 20;
+    background: rgba(12, 12, 24, 0.96);
+    border: 1px solid #333;
+    border-radius: 5px;
+    padding: 4px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+#console-dropdown.visible {
+    display: block;
+}
+.console-cmd {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 7px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-family: monospace;
+    font-size: 0.7rem;
+}
+.console-cmd:hover {
+    background: #1c1c38;
+}
+.console-cmd-usage {
+    color: #cfc;
+}
+.console-cmd-note {
+    color: #667;
+}
+#console-input::placeholder {
+    color: #556;
+    opacity: 1;
+}
+#console-input {
+    width: 100%;
+    box-sizing: border-box;
+    background: rgba(0, 0, 0, 0.78);
+    border: 1px solid #555;
+    border-radius: 4px;
+    color: #cfc;
+    font-family: monospace;
+    font-size: 0.8rem;
+    padding: 6px 9px;
+    outline: none;
+}
+#mobile-controls {
+    display: none;
+    margin-top: 12px;
+    gap: 4px;
+}
+@media (pointer: coarse) {
+    #mobile-controls { display: grid; }
+}
+#mobile-controls {
+    grid-template-columns: 60px 60px 60px;
+    grid-template-rows: 60px 60px;
+}
+.mbtn {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid #444;
+    border-radius: 8px;
+    color: #aaa;
+    font-size: 1.4rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+}
+.mbtn:active {
+    background: rgba(255,255,255,0.2);
+}
+</style>
+</head>
+<body>
+<h1>warpcraft</h1>
+<div id="status">connecting...</div>
+<div id="stage-row">
+    <div id="canvas-wrap">
+        <canvas id="view" width="512" height="512"></canvas>
+        <div id="crosshair" aria-hidden="true">
+            <div class="crosshair-line crosshair-left"></div>
+            <div class="crosshair-line crosshair-right"></div>
+            <div class="crosshair-line crosshair-up"></div>
+            <div class="crosshair-line crosshair-down"></div>
+        </div>
+        <div id="overlay"></div>
+        <canvas id="minimap" width="132" height="132" aria-hidden="true"></canvas>
+    </div>
+    <div id="minimap-panel">
+        <div id="minimap-mode">
+            <button class="mode-btn" data-mmode="off" title="Hide minimap">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <line x1="4" y1="4" x2="12" y2="12" stroke="currentColor" stroke-width="1.6"/>
+                    <line x1="12" y1="4" x2="4" y2="12" stroke="currentColor" stroke-width="1.6"/>
+                </svg>
+            </button>
+            <button class="mode-btn" data-mmode="corner" title="Minimap in corner">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <rect x="2" y="2" width="12" height="12" rx="1" stroke="currentColor" stroke-width="1.4"/>
+                    <rect x="9" y="3" width="4" height="4" rx="0.5" fill="currentColor"/>
+                </svg>
+            </button>
+            <button class="mode-btn" data-mmode="full" title="Minimap fullscreen">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <rect x="2" y="2" width="12" height="12" rx="1" fill="currentColor"/>
+                </svg>
+            </button>
+        </div>
+        <div id="minimap-toggles">
+            <button class="minimap-toggle" id="minimap-fov-btn" title="Show field-of-view cone">FOV</button>
+            <button class="minimap-toggle" id="minimap-trail-btn" title="Show recent path trail">Trail</button>
+            <button class="minimap-toggle" id="minimap-fog-btn" title="Reveal only seen cells">Fog</button>
+        </div>
+    </div>
+</div>
+<div id="controls-hint">
+    WASD move &middot; arrows or mouse look &middot; Space jump &middot;
+    E break &middot; F place &middot; R restart &middot; / or T console
+</div>
+<div id="console-row">
+    <div id="console-input-wrap">
+        <input id="console-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/command">
+        <div id="console-dropdown"></div>
+    </div>
+    <span id="settings-anchor">
+        <button id="settings-btn" title="Settings">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.7"/>
+                <path d="M19.4 13a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="currentColor" stroke-width="1.5"/>
+            </svg>
+            Settings
+        </button>
+        <div id="settings-panel">
+            <div class="cd-group">
+                <span class="cd-title">Movement</span>
+                <div class="cd-row">
+                    <button class="cd-toggle" id="cd-move-inertia">Inertia</button>
+                    <input type="range" id="cd-move-inertia-retain" min="0" max="0.95" step="0.05">
+                    <span class="cd-val" id="cd-move-inertia-retain-val"></span>
+                </div>
+                <div class="cd-row">
+                    <button class="cd-toggle" id="cd-move-noise">Noise</button>
+                    <div class="cd-range">
+                        <div class="cd-range-track"><div class="cd-range-fill" id="cd-move-noise-fill"></div></div>
+                        <input type="range" id="cd-move-noise-min" min="0" max="3" step="0.05">
+                        <input type="range" id="cd-move-noise-max" min="0" max="3" step="0.05">
+                    </div>
+                    <span class="cd-range-val" id="cd-move-noise-val"></span>
+                </div>
+            </div>
+            <div class="cd-group">
+                <span class="cd-title">Camera</span>
+                <div class="cd-row">
+                    <button class="cd-toggle" id="cd-camera-inertia">Inertia</button>
+                    <input type="range" id="cd-camera-inertia-retain" min="0" max="0.95" step="0.05">
+                    <span class="cd-val" id="cd-camera-inertia-retain-val"></span>
+                </div>
+                <div class="cd-row">
+                    <button class="cd-toggle" id="cd-camera-noise">Noise</button>
+                    <div class="cd-range">
+                        <div class="cd-range-track"><div class="cd-range-fill" id="cd-camera-noise-fill"></div></div>
+                        <input type="range" id="cd-camera-noise-min" min="0" max="3" step="0.05">
+                        <input type="range" id="cd-camera-noise-max" min="0" max="3" step="0.05">
+                    </div>
+                    <span class="cd-range-val" id="cd-camera-noise-val"></span>
+                </div>
+                <div class="cd-row">
+                    <button id="mouse-toggle-btn" class="cd-toggle" title="Toggle mouse look">
+                        <svg width="13" height="16" viewBox="0 0 14 18" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <rect x="1" y="1" width="12" height="16" rx="6" stroke="currentColor" stroke-width="1.5"/>
+                            <line x1="7" y1="1" x2="7" y2="8" stroke="currentColor" stroke-width="1.5"/>
+                            <circle cx="7" cy="10.5" r="1.5" fill="currentColor"/>
+                        </svg>Mouse
+                    </button>
+                    <input type="range" id="mouse-sens-slider" min="0.5" max="5" step="0.05" value="2.5">
+                    <span class="cd-val" id="mouse-sens-val"></span>
+                </div>
+            </div>
+            <div class="cd-note">Live tuning applies to manual play only (ignored while a policy is active).</div>
+        </div>
+    </span>
+</div>
+
+<div class="diamond-ui" id="diamond-ui">
+<!-- Inventory: resources + equippable items (click to equip) -->
+<div class="mc-bar-label">INVENTORY</div>
+<div class="mc-bar" id="inv-bar">
+    <div class="inv-cell" data-inv="wood">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#6B4226"/><circle cx="18" cy="18" r="11" fill="none" stroke="#8B5A2B" stroke-width="2"/><circle cx="18" cy="18" r="6" fill="none" stroke="#8B5A2B" stroke-width="1.5"/><circle cx="18" cy="18" r="2" fill="#8B5A2B"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell" data-inv="planks">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#BC9862"/><line x1="0" y1="9" x2="36" y2="9" stroke="#A08050" stroke-width="1.5"/><line x1="0" y1="18" x2="36" y2="18" stroke="#A08050" stroke-width="1.5"/><line x1="0" y1="27" x2="36" y2="27" stroke="#A08050" stroke-width="1.5"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell" data-inv="stick">
+        <svg class="inv-icon" viewBox="0 0 36 36"><line x1="11" y1="29" x2="25" y2="7" stroke="#6B4226" stroke-width="4" stroke-linecap="round"/><line x1="12" y1="28" x2="26" y2="6" stroke="#8B6914" stroke-width="2" stroke-linecap="round"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell" data-inv="cobble">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#7A7A7A"/><rect x="2" y="2" width="15" height="11" rx="2" fill="#8A8A8A"/><rect x="19" y="4" width="15" height="12" rx="2" fill="#6A6A6A"/><rect x="3" y="15" width="18" height="10" rx="2" fill="#6A6A6A"/><rect x="23" y="18" width="11" height="9" rx="2" fill="#8A8A8A"/><rect x="2" y="27" width="13" height="7" rx="2" fill="#8A8A8A"/><rect x="17" y="27" width="17" height="7" rx="2" fill="#6A6A6A"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell" data-inv="coal">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#7A7A7A"/><rect x="7" y="5" width="10" height="9" rx="2" fill="#1a1a1a"/><rect x="20" y="13" width="11" height="9" rx="2" fill="#1a1a1a"/><rect x="5" y="21" width="12" height="10" rx="2" fill="#1a1a1a"/><rect x="9" y="7" width="3" height="3" rx="1" fill="#444"/><rect x="23" y="15" width="3" height="3" rx="1" fill="#444"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell" data-inv="iron_ore">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#7A7A7A"/><rect x="7" y="5" width="10" height="9" rx="2" fill="#C4A882"/><rect x="20" y="13" width="11" height="9" rx="2" fill="#C4A882"/><rect x="5" y="21" width="12" height="10" rx="2" fill="#C4A882"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell" data-inv="iron_ingot">
+        <svg class="inv-icon" viewBox="0 0 36 36"><polygon points="6,26 12,10 24,10 30,26" fill="#C8C0B8"/><polygon points="6,26 12,10 18,10 12,26" fill="#D8D0C8"/><line x1="12" y1="10" x2="24" y2="10" stroke="#AAA" stroke-width="1"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell" data-inv="diamond">
+        <svg class="inv-icon" viewBox="0 0 36 36"><polygon points="18,3 31,14 18,33 5,14" fill="#5ECDC8"/><polygon points="18,3 5,14 18,14" fill="#7EDED9"/><polygon points="18,3 31,14 18,14" fill="#4ABDB8"/><polygon points="5,14 18,33 18,14" fill="#4ABDB8"/><polygon points="31,14 18,33 18,14" fill="#3AADA8"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="mc-sep"></div>
+    <div class="inv-cell equippable" data-inv="craft_table" data-equip-craft="4" data-equip-check="craft_table">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#8B5A2B"/><rect x="2" y="2" width="32" height="32" rx="2" fill="#A06030"/><line x1="13" y1="2" x2="13" y2="34" stroke="#8B5A2B" stroke-width="1.5"/><line x1="24" y1="2" x2="24" y2="34" stroke="#8B5A2B" stroke-width="1.5"/><line x1="2" y1="13" x2="34" y2="13" stroke="#8B5A2B" stroke-width="1.5"/><line x1="2" y1="24" x2="34" y2="24" stroke="#8B5A2B" stroke-width="1.5"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell equippable" data-inv="furnace" data-equip-craft="9" data-equip-check="furnace">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#808080"/><rect x="3" y="3" width="30" height="30" rx="2" fill="#6E6E6E"/><rect x="10" y="16" width="16" height="14" rx="1" fill="#222"/><rect x="13" y="19" width="10" height="5" fill="#D44"/><rect x="15" y="17" width="2" height="3" fill="#F80"/><rect x="19" y="17" width="2" height="3" fill="#F80"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="mc-sep"></div>
+    <div class="inv-cell equippable" data-inv="_hand" data-equip-craft="14" data-equip-id="0">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect x="4" y="16" width="4.5" height="10" rx="2" fill="#D4AA78"/><rect x="9" y="8" width="4.5" height="14" rx="2" fill="#D4AA78"/><rect x="14.5" y="5" width="4.5" height="16" rx="2" fill="#D4AA78"/><rect x="20" y="7" width="4.5" height="14" rx="2" fill="#D4AA78"/><rect x="25.5" y="10" width="4.5" height="11" rx="2" fill="#D4AA78"/><rect x="7" y="19" width="24" height="13" rx="4" fill="#D4AA78" stroke="#B8946C" stroke-width="1"/></svg>
+        <span class="inv-count"></span>
+    </div>
+    <div class="inv-cell equippable" data-inv="wood_pick" data-equip-craft="11" data-equip-id="43">
+        <svg class="inv-icon" viewBox="0 0 36 36"><line x1="7" y1="30" x2="21" y2="16" stroke="#6B4226" stroke-width="3.5" stroke-linecap="round"/><line x1="8" y1="29" x2="22" y2="15" stroke="#8B6914" stroke-width="2" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#BC9862" stroke-width="5" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#A08050" stroke-width="3" stroke-linecap="round"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell equippable" data-inv="stone_pick" data-equip-craft="12" data-equip-id="44">
+        <svg class="inv-icon" viewBox="0 0 36 36"><line x1="7" y1="30" x2="21" y2="16" stroke="#6B4226" stroke-width="3.5" stroke-linecap="round"/><line x1="8" y1="29" x2="22" y2="15" stroke="#8B6914" stroke-width="2" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#7A7A7A" stroke-width="5" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#8A8A8A" stroke-width="3" stroke-linecap="round"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+    <div class="inv-cell equippable" data-inv="iron_pick" data-equip-craft="13" data-equip-id="45">
+        <svg class="inv-icon" viewBox="0 0 36 36"><line x1="7" y1="30" x2="21" y2="16" stroke="#6B4226" stroke-width="3.5" stroke-linecap="round"/><line x1="8" y1="29" x2="22" y2="15" stroke="#8B6914" stroke-width="2" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#C8C0B8" stroke-width="5" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#D8D4D0" stroke-width="3" stroke-linecap="round"/></svg>
+        <span class="inv-count">0</span>
+    </div>
+</div>
+
+<!-- Craft hotbar: craft-only actions -->
+<div class="mc-bar-label">CRAFT</div>
+<div class="mc-bar" id="craft-bar">
+    <button class="mc-btn" data-craft="1" data-recipe="planks">
+        <svg class="mc-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#BC9862"/><line x1="0" y1="9" x2="36" y2="9" stroke="#A08050" stroke-width="1.5"/><line x1="0" y1="18" x2="36" y2="18" stroke="#A08050" stroke-width="1.5"/><line x1="0" y1="27" x2="36" y2="27" stroke="#A08050" stroke-width="1.5"/></svg>
+        <span class="mc-label">Plank</span>
+    </button>
+    <button class="mc-btn" data-craft="2" data-recipe="stick">
+        <svg class="mc-icon" viewBox="0 0 36 36"><line x1="11" y1="29" x2="25" y2="7" stroke="#6B4226" stroke-width="4" stroke-linecap="round"/><line x1="12" y1="28" x2="26" y2="6" stroke="#8B6914" stroke-width="2" stroke-linecap="round"/></svg>
+        <span class="mc-label">Stick</span>
+    </button>
+    <button class="mc-btn" data-craft="3" data-recipe="craft_table">
+        <svg class="mc-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#8B5A2B"/><rect x="2" y="2" width="32" height="32" rx="2" fill="#A06030"/><line x1="13" y1="2" x2="13" y2="34" stroke="#8B5A2B" stroke-width="1.5"/><line x1="24" y1="2" x2="24" y2="34" stroke="#8B5A2B" stroke-width="1.5"/><line x1="2" y1="13" x2="34" y2="13" stroke="#8B5A2B" stroke-width="1.5"/><line x1="2" y1="24" x2="34" y2="24" stroke="#8B5A2B" stroke-width="1.5"/></svg>
+        <span class="mc-label">Table</span>
+    </button>
+    <button class="mc-btn" data-craft="8" data-recipe="furnace">
+        <svg class="mc-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#808080"/><rect x="3" y="3" width="30" height="30" rx="2" fill="#6E6E6E"/><rect x="10" y="16" width="16" height="14" rx="1" fill="#222"/><rect x="13" y="19" width="10" height="5" fill="#D44"/></svg>
+        <span class="mc-label">Furnace</span>
+    </button>
+    <button class="mc-btn" data-craft="10" data-recipe="smelt">
+        <svg class="mc-icon" viewBox="0 0 36 36"><polygon points="7,28 13,14 23,14 29,28" fill="#C8C0B8"/><polygon points="7,28 13,14 18,14 12,28" fill="#D8D0C8"/><path d="M18,13 Q14,7 18,1 Q16,7 20,7 Q22,3 20,1 Q24,7 18,13Z" fill="#F80"/><path d="M18,13 Q16,9 18,4 Q17,9 19,9 Q20,6 19,4 Q21,9 18,13Z" fill="#FC0"/></svg>
+        <span class="mc-label">Smelt</span>
+    </button>
+    <div class="mc-sep"></div>
+    <button class="mc-btn" data-craft="5" data-recipe="wood_pick">
+        <svg class="mc-icon" viewBox="0 0 36 36"><line x1="7" y1="30" x2="21" y2="16" stroke="#6B4226" stroke-width="3.5" stroke-linecap="round"/><line x1="8" y1="29" x2="22" y2="15" stroke="#8B6914" stroke-width="2" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#BC9862" stroke-width="5" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#A08050" stroke-width="3" stroke-linecap="round"/></svg>
+        <span class="mc-label">W.Pick</span>
+    </button>
+    <button class="mc-btn" data-craft="6" data-recipe="stone_pick">
+        <svg class="mc-icon" viewBox="0 0 36 36"><line x1="7" y1="30" x2="21" y2="16" stroke="#6B4226" stroke-width="3.5" stroke-linecap="round"/><line x1="8" y1="29" x2="22" y2="15" stroke="#8B6914" stroke-width="2" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#7A7A7A" stroke-width="5" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#8A8A8A" stroke-width="3" stroke-linecap="round"/></svg>
+        <span class="mc-label">S.Pick</span>
+    </button>
+    <button class="mc-btn" data-craft="7" data-recipe="iron_pick">
+        <svg class="mc-icon" viewBox="0 0 36 36"><line x1="7" y1="30" x2="21" y2="16" stroke="#6B4226" stroke-width="3.5" stroke-linecap="round"/><line x1="8" y1="29" x2="22" y2="15" stroke="#8B6914" stroke-width="2" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#C8C0B8" stroke-width="5" stroke-linecap="round"/><line x1="15" y1="9" x2="29" y2="15" stroke="#D8D4D0" stroke-width="3" stroke-linecap="round"/></svg>
+        <span class="mc-label">I.Pick</span>
+    </button>
+</div>
+
+</div><!-- end diamond-ui -->
+<div class="diamond-ui" id="globo-ui">
+<div class="mc-bar-label">INVENTORY</div>
+<div class="mc-bar" id="globo-inventory-bar">
+    <div class="inv-cell equippable" id="globo-loot-slot-0" data-globo-select="2" data-hotbar-idx="0" data-loot-state="empty">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#202030"/><path d="M9 18h18" stroke="#4c4c66" stroke-width="2" stroke-linecap="round"/><path d="M18 9v18" stroke="#4c4c66" stroke-width="2" stroke-linecap="round"/></svg>
+        <span class="inv-count"></span>
+        <span class="inv-label"></span>
+        <div class="slot-actions">
+            <button class="slot-drop hidden" data-globo-drop="4" title="Drop">X</button>
+        </div>
+    </div>
+    <div class="inv-cell equippable" id="globo-loot-slot-1" data-globo-select="3" data-hotbar-idx="1" data-loot-state="empty">
+        <svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#202030"/><path d="M9 18h18" stroke="#4c4c66" stroke-width="2" stroke-linecap="round"/><path d="M18 9v18" stroke="#4c4c66" stroke-width="2" stroke-linecap="round"/></svg>
+        <span class="inv-count"></span>
+        <span class="inv-label"></span>
+        <div class="slot-actions">
+            <button class="slot-drop hidden" data-globo-drop="5" title="Drop">X</button>
+        </div>
+    </div>
+    <div class="inv-cell equippable has-items" id="globo-egg-slot" data-globo-select="1" data-globo-place="1" data-hotbar-idx="2">
+        <img class="inv-icon pixel-icon" src="textures/globo/lay_egg.png" alt="">
+        <span class="inv-count">0</span>
+        <span class="inv-label">Eggs</span>
+    </div>
+    <button class="mc-btn available" id="globo-sleep-btn" data-globo-select="6" data-hotbar-idx="3" style="opacity: 1; pointer-events: auto;">
+        <img class="mc-icon pixel-icon" src="textures/globo/sleep.png" alt="">
+        <span class="mc-label">Sleep</span>
+    </button>
+</div>
+</div>
+<div id="action-log"></div>
+<div id="mobile-controls">
+    <div></div>
+    <div class="mbtn" data-dir="fwd">&#9650;</div>
+    <div></div>
+    <div class="mbtn" data-dir="left">&#9664;</div>
+    <div class="mbtn" data-dir="back">&#9660;</div>
+    <div class="mbtn" data-dir="right">&#9654;</div>
+</div>
+<script>
+(function() {
+    const canvas = document.getElementById("view");
+    const ctx =
+        canvas.getContext("2d", { alpha: false, desynchronized: true }) ||
+        canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    const minimapCanvas = document.getElementById("minimap");
+    const minimapCtx = minimapCanvas.getContext("2d");
+    const minimapPanel = document.getElementById("minimap-panel");
+    const minimapToggles = document.getElementById("minimap-toggles");
+    let minimapLayout = null;
+    let minimapTrail = [];
+    const MINIMAP_TRAIL_MAX = 150;
+    const FOG_RES = 256;
+    const fogLayerCanvas = document.createElement("canvas");
+    const fogLayerCtx = fogLayerCanvas.getContext("2d");
+    let minimapMode = localStorage.getItem("config_minimap_mode") || "corner";
+    let minimapShowFov = localStorage.getItem("config_minimap_fov") !== "0";
+    let minimapShowTrail = localStorage.getItem("config_minimap_trail") !== "0";
+    let minimapShowFog = localStorage.getItem("config_minimap_fog") === "1";
+    const statusEl = document.getElementById("status");
+    const overlayEl = document.getElementById("overlay");
+    const actionLogEl = document.getElementById("action-log");
+    const MAX_LOG_LINES = 200;
+    const consoleInput = document.getElementById("console-input");
+    const consoleDropdown = document.getElementById("console-dropdown");
+    const commandHistory = [];
+    let historyIndex = -1;
+    let historyDraft = "";
+    const keys = {};
+    const oneshot = {};
+    const mobileDirs = { fwd: false, back: false, left: false, right: false };
+    let pendingCraft = 0;
+    let currentGlobo = null;
+    let sleepRequested = false;
+
+    let mouseEnabled = false;
+    let mouseBreaking = false;
+    let mouseDeltaX = 0;
+    let mouseDeltaY = 0;
+    const MOUSE_DEG_PER_PX = 0.05;
+    const canvasWrap = document.getElementById("canvas-wrap");
+    const mouseToggleBtn = document.getElementById("mouse-toggle-btn");
+
+    function setMouseEnabled(on) {
+        mouseEnabled = on;
+        localStorage.setItem("config_mouse_enabled", on ? "1" : "0");
+        mouseToggleBtn.classList.toggle("on", on);
+        if (!on) {
+            if (document.pointerLockElement === canvas) {
+                document.exitPointerLock();
+            }
+            mouseDeltaX = 0;
+            mouseDeltaY = 0;
+        }
+    }
+
+    mouseToggleBtn.addEventListener("click", () => setMouseEnabled(!mouseEnabled));
+
+    canvas.addEventListener("click", () => {
+        if (mouseEnabled && document.pointerLockElement !== canvas) {
+            canvas.requestPointerLock();
+        }
+    });
+
+    document.addEventListener("pointerlockchange", () => {
+        canvasWrap.classList.toggle("pointer-locked", document.pointerLockElement === canvas);
+    });
+
+    document.addEventListener("mousemove", (event) => {
+        if (!mouseEnabled || document.pointerLockElement !== canvas) return;
+        mouseDeltaX += event.movementX;
+        mouseDeltaY += event.movementY;
+    });
+
+    document.addEventListener("mousedown", (event) => {
+        if (!mouseEnabled || document.pointerLockElement !== canvas) return;
+        if (event.button === 0) { mouseBreaking = true; sendInput(); }
+        if (event.button === 2) { oneshot.KeyF = true; sendInput(); }
+    });
+
+    document.addEventListener("mouseup", (event) => {
+        if (event.button === 0 && mouseBreaking) { mouseBreaking = false; sendInput(); }
+    });
+
+    document.addEventListener("contextmenu", (event) => {
+        if (document.pointerLockElement === canvas) event.preventDefault();
+    });
+
+    canvasWrap.addEventListener("wheel", (event) => {
+        const globoPanel = document.getElementById("globo-ui");
+        if (!globoPanel || !globoPanel.classList.contains("visible")) return;
+        event.preventDefault();
+
+        // Cycle through all 4 hotbar slots by index regardless of inventory content.
+        const slots = Array.from(document.querySelectorAll("[data-hotbar-idx]"))
+            .sort((a, b) => parseInt(a.dataset.hotbarIdx) - parseInt(b.dataset.hotbarIdx));
+        if (slots.length === 0) return;
+
+        const currentSlot = slots.find(el => el.classList.contains("equipped"));
+        const currentHotbarIdx = currentSlot ? parseInt(currentSlot.dataset.hotbarIdx) : 0;
+        const dir = event.deltaY > 0 ? 1 : -1;
+        const nextHotbarIdx = ((currentHotbarIdx + dir) + slots.length) % slots.length;
+        const nextSlot = slots.find(el => parseInt(el.dataset.hotbarIdx) === nextHotbarIdx);
+        if (!nextSlot) return;
+
+        pendingCraft = parseInt(nextSlot.dataset.globoSelect, 10);
+        sendInput();
+    }, { passive: false });
+
+
+    // Recipe availability: returns true if player has enough ingredients.
+    const RECIPE_CHECKS = {
+        planks:        (inv) => inv.wood >= 1,
+        stick:         (inv) => inv.planks >= 2,
+        craft_table:   (inv) => inv.planks >= 4,
+        furnace:       (inv) => inv.cobble >= 8,
+        wood_pick:     (inv) => inv.planks >= 3 && inv.stick >= 2,
+        stone_pick:    (inv) => inv.cobble >= 3 && inv.stick >= 2,
+        iron_pick:     (inv) => inv.iron_ingot >= 3 && inv.stick >= 2,
+        smelt:         (inv) => inv.iron_ore >= 1 && inv.coal >= 1,
+    };
+
+    // Map equip IDs to inventory keys for availability checking.
+    const EQUIP_INV_KEY = { 43: "wood_pick", 44: "stone_pick", 45: "iron_pick" };
+
+    function updateUI(diamond) {
+        if (!diamond) return;
+        const inv = diamond.inv || {};
+        const equipped = diamond.equipped || 0;
+
+        // Show diamond UI on first state update.
+        const panel = document.getElementById("diamond-ui");
+        if (!panel.classList.contains("visible")) {
+            panel.classList.add("visible");
+        }
+
+        // Update inventory cells: counts + equip highlighting.
+        document.querySelectorAll("#inv-bar .inv-cell").forEach((cell) => {
+            const key = cell.dataset.inv;
+            const isHand = key === "_hand";
+            const count = isHand ? "" : (inv[key] || 0);
+            const countEl = cell.querySelector(".inv-count");
+            if (countEl) countEl.textContent = count;
+            cell.classList.toggle("has-items", isHand || count > 0);
+
+            // Equippable cells: show equipped highlight.
+            if (cell.classList.contains("equippable")) {
+                const eqId = cell.dataset.equipId !== undefined ? parseInt(cell.dataset.equipId, 10) : null;
+                const eqCheck = cell.dataset.equipCheck;
+                cell.classList.remove("equipped");
+                // Items with equip-id (hand, pickaxes): highlight if currently equipped.
+                if (eqId !== null && equipped === eqId) {
+                    cell.classList.add("equipped");
+                }
+                // Placeable items (craft_table, furnace): highlight if selected for placement.
+                if (eqCheck && !eqId && equipped === 40 && eqCheck === "craft_table") {
+                    cell.classList.add("equipped");
+                }
+                if (eqCheck && !eqId && equipped === 41 && eqCheck === "furnace") {
+                    cell.classList.add("equipped");
+                }
+            }
+        });
+
+        // Update craft-only buttons.
+        document.querySelectorAll("#craft-bar .mc-btn").forEach((btn) => {
+            const recipe = btn.dataset.recipe;
+            btn.classList.remove("available");
+            if (recipe && RECIPE_CHECKS[recipe] && RECIPE_CHECKS[recipe](inv)) {
+                btn.classList.add("available");
+            }
+        });
+    }
+
+    function updateGloboUI(globo) {
+        if (!globo) return;
+        currentGlobo = globo;
+        const panel = document.getElementById("globo-ui");
+        if (!panel.classList.contains("visible")) {
+            panel.classList.add("visible");
+        }
+        const emptySlotIcon = '<svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#202030"/><path d="M9 18h18" stroke="#4c4c66" stroke-width="2" stroke-linecap="round"/><path d="M18 9v18" stroke="#4c4c66" stroke-width="2" stroke-linecap="round"/></svg>';
+        const lootSlotIcon = '<svg class="inv-icon" viewBox="0 0 36 36"><rect width="36" height="36" rx="3" fill="#6D5336"/><rect x="3" y="4" width="30" height="10" rx="2" fill="#6D9B44"/><rect x="3" y="14" width="30" height="19" rx="2" fill="#7A5A3E"/><rect x="8" y="18" width="8" height="5" rx="1" fill="#8B6A4B"/><rect x="19" y="21" width="9" height="6" rx="1" fill="#6B4F35"/></svg>';
+
+        const eggSlot = document.getElementById("globo-egg-slot");
+        const eggCount = globo.egg_slot?.count || 0;
+        eggSlot.querySelector(".inv-count").textContent = String(eggCount);
+        const eggIcon = eggCount > 0 ? "textures/globo/lay_egg.png" : "textures/globo/lay_egg_disabled.png";
+        const eggImage = eggSlot.querySelector(".inv-icon");
+        if (eggImage.getAttribute("src") !== eggIcon) eggImage.setAttribute("src", eggIcon);
+        eggSlot.classList.toggle("has-items", true);
+        eggSlot.classList.toggle("equipped", !!globo.egg_slot?.selected);
+
+        // Both loot slots show what the environment holds. Swap the icon
+        // only when a slot fills or empties: replacing its markup on every
+        // update detached it under the pointer and swallowed slot clicks.
+        const lootSlots = globo.loot_slots || [];
+        for (let slotIndex = 0; slotIndex < 2; slotIndex++) {
+            const slot = document.getElementById("globo-loot-slot-" + slotIndex);
+            const data = lootSlots[slotIndex] || { item: "empty", count: 0, selected: false, label: "" };
+            const held = data.item !== "empty" && (data.count || 0) > 0;
+            const state = held ? "loot" : "empty";
+            if (slot.dataset.lootState !== state) {
+                slot.querySelector(".inv-icon").outerHTML = held ? lootSlotIcon : emptySlotIcon;
+                slot.dataset.lootState = state;
+            }
+            slot.querySelector(".inv-count").textContent = held ? String(data.count) : "";
+            slot.querySelector(".inv-label").textContent = held ? (data.label || "") : "";
+            slot.querySelector(".slot-drop").classList.toggle("hidden", !held);
+            slot.classList.toggle("has-items", held);
+            slot.classList.toggle("equipped", !!data.selected);
+        }
+
+        const sleepBtn = document.getElementById("globo-sleep-btn");
+        const sleepLabel = sleepBtn.querySelector(".mc-label");
+        sleepBtn.classList.toggle("active", !!globo.sleeping);
+        sleepBtn.classList.toggle("equipped", !!globo.sleep_slot?.selected);
+        sleepLabel.textContent = globo.sleeping ? "Wake" : "Sleep";
+    }
+
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    // Auto-detect mode:
+    // - Behind ingress (standard port 80/443 or no port): use /ws path on same host
+    // - Direct access (explicit port like 8080): this port plus the offset
+    //   the server wrote into the page (--ws-port minus --port), so a port
+    //   forward or container mapping that keeps the spacing still connects
+    const explicitPort = location.port ? Number(location.port) : 0;
+    const isBehindProxy = !explicitPort || explicitPort === 80 || explicitPort === 443;
+    const wsPortOffset = Number(document.querySelector('meta[name="viewer-ws-port-offset"]').content);
+    const wsUrl = isBehindProxy
+        ? wsProto + "//" + location.host + "/ws"
+        : wsProto + "//" + location.hostname + ":" + (explicitPort + wsPortOffset);
+
+    let ws = null;
+    let frameCount = 0;
+    let lastFpsTime = performance.now();
+    let fps = 0;
+    let connected = false;
+    let nextSendTime = 0;
+    let decodeInFlight = false;
+    let queuedFrameData = null;
+
+    const ACTIVE_SEND_INTERVAL_MS = 8;
+    const IDLE_SEND_INTERVAL_MS = 16;
+    const MAX_WS_BUFFERED_BYTES = 4 << 20;
+
+    function inputIsActive() {
+        const mouseMoving = mouseEnabled && (mouseDeltaX !== 0 || mouseDeltaY !== 0);
+        return !!(
+            keys.KeyW || keys.ArrowUp ||
+            keys.KeyS || keys.ArrowDown ||
+            keys.KeyA || keys.ArrowLeft ||
+            keys.KeyD || keys.ArrowRight ||
+            keys.Space ||
+            mobileDirs.fwd || mobileDirs.back || mobileDirs.left || mobileDirs.right ||
+            keys.KeyE || mouseBreaking ||
+            oneshot.KeyE || oneshot.KeyF || oneshot.KeyQ || sleepRequested ||
+            pendingCraft > 0 || mouseMoving
+        );
+    }
+
+    function buildPayload() {
+        const craft = pendingCraft;
+        pendingCraft = 0;
+
+        let lookYawDelta = 0, lookPitchDelta = 0;
+        if (mouseEnabled) {
+            const degPerPx = parseFloat(sensSlider.value) * MOUSE_DEG_PER_PX;
+            lookYawDelta = mouseDeltaX * degPerPx;
+            lookPitchDelta = -mouseDeltaY * degPerPx;
+            mouseDeltaX = 0;
+            mouseDeltaY = 0;
+        }
+
+        return {
+            move_forward: !!(keys.KeyW || mobileDirs.fwd),
+            move_backward: !!(keys.KeyS || mobileDirs.back),
+            turn_left: !!(keys.ArrowLeft || mobileDirs.left),
+            turn_right: !!(keys.ArrowRight || mobileDirs.right),
+            strafe_left: !!keys.KeyA,
+            strafe_right: !!keys.KeyD,
+            look_up: !!keys.ArrowUp,
+            look_down: !!keys.ArrowDown,
+            jump: !!keys.Space,
+            break_block: !!(keys.KeyE || mouseBreaking || oneshot.KeyE),
+            place_block: !!oneshot.KeyF,
+            sleep: sleepRequested,
+            craft: craft,
+            reset: !!oneshot.KeyR,
+            drop_item: !!oneshot.KeyQ,
+            look_yaw_delta: lookYawDelta,
+            look_pitch_delta: lookPitchDelta,
+        };
+    }
+
+    function updateFps(now) {
+        frameCount += 1;
+        if (now - lastFpsTime >= 1000) {
+            fps = Math.round(frameCount * 1000 / (now - lastFpsTime));
+            frameCount = 0;
+            lastFpsTime = now;
+        }
+        overlayEl.textContent = fps + " fps";
+    }
+
+    function drawFrame(frameData) {
+        decodeInFlight = true;
+        const blob = new Blob([frameData], { type: "image/jpeg" });
+        createImageBitmap(blob)
+            .then((bitmap) => {
+                ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+                bitmap.close();
+            })
+            .catch(() => {})
+            .finally(() => {
+                const nextFrameData = queuedFrameData;
+                queuedFrameData = null;
+                if (nextFrameData !== null) {
+                    drawFrame(nextFrameData);
+                    return;
+                }
+                decodeInFlight = false;
+            });
+    }
+
+    function rgbCss(c) {
+        return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+    }
+
+    function pointInPoly(x, y, verts) {
+        let inside = false;
+        for (let i = 0, j = verts.length - 1; i < verts.length; j = i++) {
+            const xi = verts[i][0], yi = verts[i][1];
+            const xj = verts[j][0], yj = verts[j][1];
+            if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+        }
+        return inside;
+    }
+
+    function wireMinimapToggle(id, storageKey, get, set) {
+        const btn = document.getElementById(id);
+        btn.classList.toggle("on", get());
+        btn.addEventListener("click", () => {
+            set(!get());
+            btn.classList.toggle("on", get());
+            localStorage.setItem(storageKey, get() ? "1" : "0");
+        });
+    }
+    wireMinimapToggle("minimap-fov-btn", "config_minimap_fov",
+        () => minimapShowFov, (v) => { minimapShowFov = v; });
+    wireMinimapToggle("minimap-trail-btn", "config_minimap_trail",
+        () => minimapShowTrail, (v) => { minimapShowTrail = v; });
+    wireMinimapToggle("minimap-fog-btn", "config_minimap_fog",
+        () => minimapShowFog, (v) => { minimapShowFog = v; });
+
+    function setMinimapMode(mode) {
+        minimapMode = mode;
+        localStorage.setItem("config_minimap_mode", mode);
+        for (const btn of minimapModeBtns) {
+            btn.classList.toggle("on", btn.dataset.mmode === mode);
+        }
+        minimapToggles.style.display = mode === "off" ? "none" : "flex";
+        const res = mode === "full" ? 512 : 132;
+        if (minimapCanvas.width !== res) { minimapCanvas.width = res; minimapCanvas.height = res; }
+        minimapCanvas.classList.toggle("mode-full", mode === "full");
+        minimapCanvas.classList.toggle("mode-corner", mode === "corner");
+        if (mode === "off") minimapCanvas.classList.remove("active");
+    }
+    const minimapModeBtns = document.querySelectorAll("#minimap-mode .mode-btn");
+    for (const btn of minimapModeBtns) {
+        btn.addEventListener("click", () => setMinimapMode(btn.dataset.mmode));
+    }
+    setMinimapMode(minimapMode);
+
+    function drawMinimap(state) {
+        if (state.grid) {
+            const revealed = [];
+            for (let r = 0; r < state.grid_side; r++) revealed.push(new Array(state.grid_side).fill(false));
+            const cornerSeen = [];
+            for (let r = 0; r <= state.grid_side; r++) cornerSeen.push(new Array(state.grid_side + 1).fill(false));
+            const fogMask = document.createElement("canvas");
+            fogMask.width = FOG_RES;
+            fogMask.height = FOG_RES;
+            const fogCtx = fogMask.getContext("2d");
+            fogCtx.fillStyle = "#fff";
+            minimapLayout = {
+                seed: state.seed,
+                grid: state.grid,
+                gridSide: state.grid_side,
+                gridOrigin: state.grid_origin,
+                cellScale: state.cell_scale,
+                floorColor: state.floor_color,
+                wallPalette: state.wall_palette,
+                fovDeg: state.fov_deg || 80.0,
+                revealed: revealed,
+                cornerSeen: cornerSeen,
+                fogMask: fogMask,
+                fogCtx: fogCtx,
+            };
+            minimapTrail = [];
+        }
+        if (!minimapLayout || state.seed !== minimapLayout.seed) {
+            return;
+        }
+
+        minimapPanel.classList.add("active");
+        if (minimapMode === "off") {
+            minimapCanvas.classList.remove("active");
+            return;
+        }
+        minimapCanvas.classList.add("active");
+
+        const layout = minimapLayout;
+        const side = layout.gridSide;
+        const cellPx = minimapCanvas.width / side;
+        const originX = layout.gridOrigin[0];
+        const originY = layout.gridOrigin[1];
+        const scale = layout.cellScale;
+        const height = minimapCanvas.height;
+        const toPx = (wx, wy) => [
+            ((wx - originX) / scale) * cellPx,
+            height - ((wy - originY) / scale) * cellPx,
+        ];
+
+        const [ax, ay] = toPx(state.agent.x, state.agent.y);
+        const yaw = state.agent.yaw;
+
+        const hx = Math.sin(yaw);
+        const hy = -Math.cos(yaw);
+        const halfFov = (layout.fovDeg * Math.PI / 180) / 2;
+        const isWall = (col, row) => {
+            if (row < 0 || row >= side || col < 0 || col >= side) return true;
+            const c = layout.grid[row].charCodeAt(col) - 97;
+            return c >= 0 && c < layout.wallPalette.length;
+        };
+        const cellToPx = (col, row) => [col * cellPx, height - row * cellPx];
+        const reveal = (c, r) => { if (r >= 0 && r < side && c >= 0 && c < side) layout.revealed[r][c] = true; };
+
+        const lastPt = minimapTrail[minimapTrail.length - 1];
+        if (!lastPt || Math.abs(lastPt.x - state.agent.x) + Math.abs(lastPt.y - state.agent.y) > 0.05) {
+            minimapTrail.push({ x: state.agent.x, y: state.agent.y });
+            if (minimapTrail.length > MINIMAP_TRAIL_MAX) minimapTrail.shift();
+        }
+
+        let visPoly = null;
+        let agentCell = null;
+        if (minimapShowFov || minimapShowFog) {
+            visPoly = [];
+            const ac = (state.agent.x - originX) / scale;
+            const ar = (state.agent.y - originY) / scale;
+            agentCell = [ac, ar];
+            reveal(Math.floor(ac), Math.floor(ar));
+            const nRays = Math.max(24, Math.ceil(layout.fovDeg / 1.5));
+            const maxT = side * 1.5;
+            for (let i = 0; i <= nRays; i++) {
+                const a = yaw - halfFov + (2 * halfFov) * (i / nRays);
+                const dc = Math.sin(a), dr = Math.cos(a);
+                let ci = Math.floor(ac), ri = Math.floor(ar);
+                const stepX = dc >= 0 ? 1 : -1;
+                const stepY = dr >= 0 ? 1 : -1;
+                const invX = dc !== 0 ? Math.abs(1 / dc) : Infinity;
+                const invY = dr !== 0 ? Math.abs(1 / dr) : Infinity;
+                let tMaxX = dc !== 0 ? (dc > 0 ? ci + 1 - ac : ac - ci) * invX : Infinity;
+                let tMaxY = dr !== 0 ? (dr > 0 ? ri + 1 - ar : ar - ri) * invY : Infinity;
+                let t = 0;
+                for (let guard = 0; guard < side * 4 + 4; guard++) {
+                    if (tMaxX < tMaxY) {
+                        ci += stepX; t = tMaxX; tMaxX += invX;
+                    } else if (tMaxY < tMaxX) {
+                        ri += stepY; t = tMaxY; tMaxY += invY;
+                    } else {
+                        t = tMaxX;
+                        if (isWall(ci + stepX, ri) && isWall(ci, ri + stepY)) {
+                            reveal(ci + stepX, ri); reveal(ci, ri + stepY);
+                            break;
+                        }
+                        ci += stepX; ri += stepY; tMaxX += invX; tMaxY += invY;
+                    }
+                    if (t > maxT || ci < 0 || ci >= side || ri < 0 || ri >= side) break;
+                    reveal(ci, ri);
+                    if (isWall(ci, ri)) {
+                        t = Math.min(tMaxX, tMaxY, maxT);
+                        break;
+                    }
+                }
+                const col = Math.max(0, Math.min(side, ac + dc * t));
+                const row = Math.max(0, Math.min(side, ar + dr * t));
+                visPoly.push([col, row]);
+            }
+            const mS = FOG_RES / side;
+            const fctx = layout.fogCtx;
+            fctx.beginPath();
+            fctx.moveTo(agentCell[0] * mS, FOG_RES - agentCell[1] * mS);
+            for (const [c, r] of visPoly) fctx.lineTo(c * mS, FOG_RES - r * mS);
+            fctx.closePath();
+            fctx.fill();
+
+            const cornerSeen = layout.cornerSeen;
+            const verts = [agentCell, ...visPoly];
+            for (let j = 0; j <= side; j++) {
+                for (let i = 0; i <= side; i++) {
+                    if (!cornerSeen[j][i] && pointInPoly(i, j, verts)) cornerSeen[j][i] = true;
+                }
+            }
+            for (let r = 0; r < side; r++) {
+                for (let c = 0; c < side; c++) {
+                    if (!isWall(c, r)) continue;
+                    const faceSeen =
+                        (cornerSeen[r][c] && cornerSeen[r][c + 1]) ||
+                        (cornerSeen[r + 1][c] && cornerSeen[r + 1][c + 1]) ||
+                        (cornerSeen[r][c] && cornerSeen[r + 1][c]) ||
+                        (cornerSeen[r][c + 1] && cornerSeen[r + 1][c + 1]);
+                    if (faceSeen) fctx.fillRect(c * mS, FOG_RES - (r + 1) * mS, mS + 0.5, mS + 0.5);
+                }
+            }
+        }
+
+        minimapCtx.fillStyle = rgbCss(layout.floorColor);
+        minimapCtx.fillRect(0, 0, minimapCanvas.width, height);
+        for (let row = 0; row < side; row++) {
+            const line = layout.grid[row];
+            const py = height - (row + 1) * cellPx;
+            for (let col = 0; col < side; col++) {
+                const code = line.charCodeAt(col) - 97;  // 'a' -> 0
+                if (code >= 0 && code < layout.wallPalette.length) {
+                    minimapCtx.fillStyle = rgbCss(layout.wallPalette[code]);
+                    minimapCtx.fillRect(col * cellPx, py, cellPx + 0.5, cellPx + 0.5);
+                }
+            }
+        }
+
+        if (minimapShowFog) {
+            if (fogLayerCanvas.width !== minimapCanvas.width || fogLayerCanvas.height !== minimapCanvas.height) {
+                fogLayerCanvas.width = minimapCanvas.width;
+                fogLayerCanvas.height = minimapCanvas.height;
+            }
+            fogLayerCtx.clearRect(0, 0, fogLayerCanvas.width, fogLayerCanvas.height);
+            fogLayerCtx.fillStyle = "rgba(0, 0, 0, 0.74)";
+            fogLayerCtx.fillRect(0, 0, fogLayerCanvas.width, fogLayerCanvas.height);
+            fogLayerCtx.globalCompositeOperation = "destination-out";
+            fogLayerCtx.drawImage(layout.fogMask, 0, 0, FOG_RES, FOG_RES, 0, 0, fogLayerCanvas.width, fogLayerCanvas.height);
+            fogLayerCtx.globalCompositeOperation = "source-over";
+            minimapCtx.drawImage(fogLayerCanvas, 0, 0);
+        }
+
+        if (minimapShowTrail && minimapTrail.length > 1) {
+            minimapCtx.beginPath();
+            for (let i = 0; i < minimapTrail.length; i++) {
+                const [px, py] = toPx(minimapTrail[i].x, minimapTrail[i].y);
+                if (i === 0) minimapCtx.moveTo(px, py); else minimapCtx.lineTo(px, py);
+            }
+            minimapCtx.lineJoin = "round";
+            minimapCtx.lineWidth = 1.5;
+            minimapCtx.strokeStyle = "rgba(120, 200, 255, 0.85)";
+            minimapCtx.stroke();
+        }
+
+        const targetRadius = cellPx * 0.32;
+        for (const target of state.targets) {
+            const tcol = Math.floor((target.x - originX) / scale);
+            const trow = Math.floor((target.y - originY) / scale);
+            if (minimapShowFog && !(layout.revealed[trow] && layout.revealed[trow][tcol])) continue;
+            const [px, py] = toPx(target.x, target.y);
+            minimapCtx.beginPath();
+            minimapCtx.arc(px, py, targetRadius, 0, Math.PI * 2);
+            minimapCtx.fillStyle = rgbCss(target.color);
+            minimapCtx.fill();
+            if (target.active) {
+                minimapCtx.lineWidth = 2;
+                minimapCtx.strokeStyle = "#fff";
+                minimapCtx.stroke();
+            }
+        }
+
+        if (minimapShowFov && visPoly && visPoly.length > 1) {
+            minimapCtx.beginPath();
+            minimapCtx.moveTo(ax, ay);
+            for (const [c, r] of visPoly) {
+                const [px, py] = cellToPx(c, r);
+                minimapCtx.lineTo(px, py);
+            }
+            minimapCtx.closePath();
+            minimapCtx.fillStyle = "rgba(255, 236, 120, 0.20)";
+            minimapCtx.fill();
+        }
+
+        const tip = cellPx * 0.85;
+        const back = cellPx * 0.425;
+        const halfW = cellPx * 0.42;
+        minimapCtx.beginPath();
+        minimapCtx.moveTo(ax + hx * tip, ay + hy * tip);
+        minimapCtx.lineTo(ax - hx * back - hy * halfW, ay - hy * back + hx * halfW);
+        minimapCtx.lineTo(ax - hx * back + hy * halfW, ay - hy * back - hx * halfW);
+        minimapCtx.closePath();
+        minimapCtx.fillStyle = "#ffffff";
+        minimapCtx.fill();
+        minimapCtx.lineWidth = 1;
+        minimapCtx.strokeStyle = "#000000";
+        minimapCtx.stroke();
+    }
+
+    function appendLog(lines) {
+        const now = new Date();
+        const ts = now.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        for (const line of lines) {
+            const div = document.createElement("div");
+            div.className = "log-line";
+            const timeSpan = document.createElement("span");
+            timeSpan.className = "log-time";
+            timeSpan.textContent = ts;
+            div.appendChild(timeSpan);
+            div.appendChild(document.createTextNode(line));
+            actionLogEl.appendChild(div);
+        }
+        while (actionLogEl.children.length > MAX_LOG_LINES) {
+            actionLogEl.removeChild(actionLogEl.firstChild);
+        }
+        actionLogEl.scrollTop = actionLogEl.scrollHeight;
+    }
+
+    function pump(now) {
+        if (connected && now >= nextSendTime) {
+            sendInput();
+            nextSendTime = now + (inputIsActive() ? ACTIVE_SEND_INTERVAL_MS : IDLE_SEND_INTERVAL_MS);
+        }
+        window.requestAnimationFrame(pump);
+    }
+
+    function connect() {
+        statusEl.textContent = "connecting...";
+        ws = new WebSocket(wsUrl);
+        ws.binaryType = "arraybuffer";
+
+        ws.onopen = () => {
+            connected = true;
+            nextSendTime = 0;
+            statusEl.textContent = "connected";
+            sendConfig();
+            sendInput();
+        };
+
+        ws.onmessage = (event) => {
+            if (typeof event.data === "string") {
+                try {
+                    const msg = JSON.parse(event.data);
+                    if (msg.log && Array.isArray(msg.log)) {
+                        appendLog(msg.log);
+                    }
+                    if (msg.diamond) {
+                        updateUI(msg.diamond);
+                    }
+                    if (msg.globo) {
+                        updateGloboUI(msg.globo);
+                    }
+                    if (msg.minimap) {
+                        drawMinimap(msg.minimap);
+                    }
+                } catch (_e) {}
+                return;
+            }
+
+            if (!(event.data instanceof ArrayBuffer) || event.data.byteLength === 0) {
+                return;
+            }
+
+            const now = performance.now();
+            updateFps(now);
+
+            if (decodeInFlight) {
+                queuedFrameData = event.data.slice(0);
+                return;
+            }
+            drawFrame(event.data);
+        };
+
+        ws.onclose = () => {
+            connected = false;
+            decodeInFlight = false;
+            queuedFrameData = null;
+            minimapLayout = null;
+            minimapTrail = [];
+            minimapCanvas.classList.remove("active");
+            minimapPanel.classList.remove("active");
+            statusEl.textContent = "disconnected - reconnecting...";
+            window.setTimeout(connect, 2000);
+        };
+
+        ws.onerror = () => {
+            ws.close();
+        };
+    }
+
+    const sensSlider = document.getElementById("mouse-sens-slider");
+    const sensVal    = document.getElementById("mouse-sens-val");
+
+    const savedSens = localStorage.getItem("config_mouse_sens");
+    if (savedSens !== null) {
+        sensSlider.value = savedSens;
+    }
+    sensVal.textContent = sensSlider.value + " sens";
+    if (localStorage.getItem("config_mouse_enabled") !== "0") {
+        setMouseEnabled(true);
+    }
+
+    function sendConfig() {
+        if (!connected || ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return;
+        const deg = parseFloat(sensSlider.value);
+        const cfg = Object.assign({ look_delta_deg: deg, pitch_look_delta_deg: deg }, cd);
+        try {
+            ws.send(JSON.stringify({ config: cfg }));
+        } catch (_err) {}
+    }
+
+    sensSlider.addEventListener("input", () => {
+        sensVal.textContent = sensSlider.value + " sens";
+        localStorage.setItem("config_mouse_sens", sensSlider.value);
+        sendConfig();
+    });
+
+    const cd = {
+        move_inertia_enabled: localStorage.getItem("cd_move_inertia_enabled") === "1",
+        move_inertia_retain: parseFloat(localStorage.getItem("cd_move_inertia_retain") ?? "0.8"),
+        camera_inertia_enabled: localStorage.getItem("cd_camera_inertia_enabled") === "1",
+        camera_inertia_retain: parseFloat(localStorage.getItem("cd_camera_inertia_retain") ?? "0.8"),
+        move_noise_enabled: localStorage.getItem("cd_move_noise_enabled") === "1",
+        move_noise_min: parseFloat(localStorage.getItem("cd_move_noise_min") ?? "0.7"),
+        move_noise_max: parseFloat(localStorage.getItem("cd_move_noise_max") ?? "1.3"),
+        camera_noise_enabled: localStorage.getItem("cd_camera_noise_enabled") === "1",
+        camera_noise_min: parseFloat(localStorage.getItem("cd_camera_noise_min") ?? "0.7"),
+        camera_noise_max: parseFloat(localStorage.getItem("cd_camera_noise_max") ?? "1.3"),
+    };
+
+    const settingsBtn = document.getElementById("settings-btn");
+    const settingsPanel = document.getElementById("settings-panel");
+    const settingsAnchor = document.getElementById("settings-anchor");
+    settingsBtn.addEventListener("click", () => settingsPanel.classList.toggle("active"));
+    document.addEventListener("click", (e) => {
+        if (!settingsPanel.classList.contains("active")) return;
+        if (settingsAnchor.contains(e.target)) return;
+        settingsPanel.classList.remove("active");
+    });
+
+    function cdBindToggle(btnId, key) {
+        const btn = document.getElementById(btnId);
+        const reflect = () => {
+            btn.classList.toggle("on", cd[key]);
+        };
+        btn.addEventListener("click", () => {
+            cd[key] = !cd[key];
+            localStorage.setItem("cd_" + key, cd[key] ? "1" : "0");
+            reflect();
+            sendConfig();
+            cdSyncDisabled();
+        });
+        reflect();
+    }
+
+    function cdBindSlider(inputId, key) {
+        const inp = document.getElementById(inputId);
+        const val = document.getElementById(inputId + "-val");
+        inp.value = cd[key];
+        const reflect = () => { val.textContent = Number(cd[key]).toFixed(2); };
+        inp.addEventListener("input", () => {
+            cd[key] = parseFloat(inp.value);
+            localStorage.setItem("cd_" + key, String(cd[key]));
+            reflect();
+            sendConfig();
+        });
+        reflect();
+    }
+
+    function cdBindRange(prefix, minKey, maxKey) {
+        const lo = document.getElementById(prefix + "-min");
+        const hi = document.getElementById(prefix + "-max");
+        const fill = document.getElementById(prefix + "-fill");
+        const valEl = document.getElementById(prefix + "-val");
+        const rmin = parseFloat(lo.min);
+        const rmax = parseFloat(lo.max);
+        const pct = (v) => ((v - rmin) / (rmax - rmin)) * 100;
+        lo.value = cd[minKey];
+        hi.value = cd[maxKey];
+        const reflect = () => {
+            fill.style.left = pct(cd[minKey]) + "%";
+            fill.style.width = (pct(cd[maxKey]) - pct(cd[minKey])) + "%";
+            valEl.innerHTML = Number(cd[minKey]).toFixed(2) + " min<br>" + Number(cd[maxKey]).toFixed(2) + " max";
+        };
+        const persist = () => {
+            localStorage.setItem("cd_" + minKey, String(cd[minKey]));
+            localStorage.setItem("cd_" + maxKey, String(cd[maxKey]));
+        };
+        lo.addEventListener("input", () => {
+            const v = parseFloat(lo.value);
+            cd[minKey] = v;
+            if (v > cd[maxKey]) { cd[maxKey] = v; hi.value = v; }  // push max up
+            persist();
+            reflect();
+            sendConfig();
+        });
+        hi.addEventListener("input", () => {
+            const v = parseFloat(hi.value);
+            cd[maxKey] = v;
+            if (v < cd[minKey]) { cd[minKey] = v; lo.value = v; }  // push min down
+            persist();
+            reflect();
+            sendConfig();
+        });
+        reflect();
+    }
+
+    const CD_MODES = [
+        { key: "move_inertia_enabled", inputs: ["cd-move-inertia-retain"], dim: ["cd-move-inertia-retain-val"] },
+        { key: "move_noise_enabled", inputs: ["cd-move-noise-min", "cd-move-noise-max"], dim: ["cd-move-noise-val", "cd-move-noise-fill"] },
+        { key: "camera_inertia_enabled", inputs: ["cd-camera-inertia-retain"], dim: ["cd-camera-inertia-retain-val"] },
+        { key: "camera_noise_enabled", inputs: ["cd-camera-noise-min", "cd-camera-noise-max"], dim: ["cd-camera-noise-val", "cd-camera-noise-fill"] },
+    ];
+    function cdSyncDisabled() {
+        for (const m of CD_MODES) {
+            const off = !cd[m.key];
+            for (const id of m.inputs) document.getElementById(id).disabled = off;
+            for (const id of m.dim) document.getElementById(id).classList.toggle("cd-dim", off);
+        }
+    }
+
+    cdBindToggle("cd-move-inertia", "move_inertia_enabled");
+    cdBindSlider("cd-move-inertia-retain", "move_inertia_retain");
+    cdBindToggle("cd-move-noise", "move_noise_enabled");
+    cdBindRange("cd-move-noise", "move_noise_min", "move_noise_max");
+    cdBindToggle("cd-camera-inertia", "camera_inertia_enabled");
+    cdBindSlider("cd-camera-inertia-retain", "camera_inertia_retain");
+    cdBindToggle("cd-camera-noise", "camera_noise_enabled");
+    cdBindRange("cd-camera-noise", "camera_noise_min", "camera_noise_max");
+    cdSyncDisabled();
+
+    function sendInput() {
+        if (!connected) {
+            return;
+        }
+        if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+            return;
+        }
+
+        try {
+            ws.send(JSON.stringify(buildPayload()));
+            oneshot.KeyE = false;
+            oneshot.KeyF = false;
+            oneshot.KeyR = false;
+            oneshot.KeyQ = false;
+            sleepRequested = false;
+        } catch (_err) {}
+    }
+
+    function consoleFocused() {
+        return document.activeElement === consoleInput;
+    }
+
+    function focusConsole(prefix) {
+        for (const code of Object.keys(keys)) { keys[code] = false; }
+        sendInput();
+        consoleInput.value = prefix;
+        historyIndex = -1;
+        historyDraft = "";
+        consoleInput.focus();
+        moveCaretToEnd();
+    }
+
+    const CONSOLE_COMMANDS = [
+        { names: ["tp", "teleport"], usage: "/tp <x> <y> <z> [<yaw> <pitch>]", note: "Z up" },
+    ];
+
+    function renderConsoleDropdown() {
+        if (document.activeElement !== consoleInput) {
+            consoleDropdown.classList.remove("visible");
+            return;
+        }
+        const cmd = consoleInput.value.replace(/^\//, "").split(/\s+/)[0].toLowerCase();
+        const matches = CONSOLE_COMMANDS.filter((c) => c.names.some((n) => n.startsWith(cmd)));
+        consoleDropdown.innerHTML = "";
+        if (matches.length === 0) {
+            consoleDropdown.classList.remove("visible");
+            return;
+        }
+        for (const c of matches) {
+            const item = document.createElement("div");
+            item.className = "console-cmd";
+            const usage = document.createElement("span");
+            usage.className = "console-cmd-usage";
+            usage.textContent = c.usage;
+            const note = document.createElement("span");
+            note.className = "console-cmd-note";
+            note.textContent = c.note;
+            item.appendChild(usage);
+            item.appendChild(note);
+            item.addEventListener("mousedown", (e) => {
+                e.preventDefault();
+                consoleInput.value = "/" + c.names[0] + " ";
+                consoleInput.focus();
+                moveCaretToEnd();
+                renderConsoleDropdown();
+            });
+            consoleDropdown.appendChild(item);
+        }
+        consoleDropdown.classList.add("visible");
+    }
+
+    consoleInput.addEventListener("focus", renderConsoleDropdown);
+    consoleInput.addEventListener("input", renderConsoleDropdown);
+    consoleInput.addEventListener("blur", () => consoleDropdown.classList.remove("visible"));
+
+    function moveCaretToEnd() {
+        const end = consoleInput.value.length;
+        consoleInput.setSelectionRange(end, end);
+    }
+
+    function browseHistory(direction) {
+        if (commandHistory.length === 0) return;
+        if (historyIndex === -1) {
+            if (direction > 0) return;
+            historyDraft = consoleInput.value;
+            historyIndex = commandHistory.length - 1;
+        } else {
+            historyIndex += direction;
+            if (historyIndex >= commandHistory.length) {
+                historyIndex = -1;
+                consoleInput.value = historyDraft;
+                moveCaretToEnd();
+                return;
+            }
+            if (historyIndex < 0) historyIndex = 0;
+        }
+        consoleInput.value = commandHistory[historyIndex];
+        moveCaretToEnd();
+    }
+
+    function blurConsole() {
+        consoleInput.value = "";
+        consoleInput.blur();
+    }
+
+    function sendCommand(text) {
+        if (commandHistory[commandHistory.length - 1] !== text) {
+            commandHistory.push(text);
+        }
+        appendLog(["> " + text]);
+        if (!connected) return;
+        try {
+            ws.send(JSON.stringify({ command: text }));
+        } catch (_err) {}
+    }
+
+    consoleInput.addEventListener("keydown", (event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") {
+            const text = consoleInput.value.trim();
+            if (text) sendCommand(text);
+            blurConsole();
+        } else if (event.key === "Escape") {
+            blurConsole();
+        } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            browseHistory(-1);
+        } else if (event.key === "ArrowDown") {
+            event.preventDefault();
+            browseHistory(1);
+        }
+    });
+
+    document.addEventListener("keydown", (event) => {
+        if (consoleFocused()) return;
+        const openSlash = event.code === "Slash" || event.key === "/";
+        if (!event.repeat && (openSlash || event.code === "KeyT")) {
+            focusConsole(openSlash ? "/" : "");
+            event.preventDefault();
+            return;
+        }
+        keys[event.code] = true;
+        if (!event.repeat && (event.code === "KeyE" || event.code === "KeyF" || event.code === "KeyR" || event.code === "KeyQ")) {
+            oneshot[event.code] = true;
+        }
+        if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) {
+            event.preventDefault();
+        }
+        sendInput();
+    });
+
+    document.addEventListener("keyup", (event) => {
+        if (consoleFocused()) return;
+        keys[event.code] = false;
+        sendInput();
+    });
+
+    // Once the page loses focus (Alt-Tab, Esc, another tab) the browser sends
+    // the keyup and mouseup that would end a held key or break elsewhere, so
+    // they stayed held. Losing focus releases everything.
+    function releaseHeldInput() {
+        for (const code of Object.keys(keys)) keys[code] = false;
+        mouseBreaking = false;
+        mobileDirs.fwd = mobileDirs.back = mobileDirs.left = mobileDirs.right = false;
+        sendInput();
+    }
+    window.addEventListener("blur", releaseHeldInput);
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) releaseHeldInput();
+    });
+
+    // Craft bar: craft-only buttons.
+    document.querySelectorAll("#craft-bar .mc-btn").forEach((button) => {
+        const craftCode = parseInt(button.dataset.craft, 10);
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            if (!button.classList.contains("available")) return;
+            pendingCraft = craftCode;
+            button.classList.add("fired");
+            setTimeout(() => button.classList.remove("fired"), 120);
+            sendInput();
+        });
+    });
+
+    // Inventory bar: equippable cells (place table/furnace, hand, pickaxes).
+    document.querySelectorAll("#inv-bar .inv-cell.equippable").forEach((cell) => {
+        const craftCode = parseInt(cell.dataset.equipCraft, 10);
+        cell.addEventListener("click", (event) => {
+            event.preventDefault();
+            if (!cell.classList.contains("has-items") && cell.dataset.inv !== "_hand") return;
+            pendingCraft = craftCode;
+            sendInput();
+        });
+    });
+
+    document.querySelectorAll(".mbtn").forEach((button) => {
+        const dir = button.dataset.dir;
+        button.addEventListener("touchstart", (event) => {
+            event.preventDefault();
+            mobileDirs[dir] = true;
+            sendInput();
+        });
+        button.addEventListener("touchend", (event) => {
+            event.preventDefault();
+            mobileDirs[dir] = false;
+            sendInput();
+        });
+        button.addEventListener("touchcancel", () => {
+            mobileDirs[dir] = false;
+            sendInput();
+        });
+    });
+
+    document.querySelectorAll("[data-globo-select]").forEach((node) => {
+        node.addEventListener("click", (event) => {
+            event.preventDefault();
+            const craftCode = parseInt(node.dataset.globoSelect, 10);
+            if (!Number.isFinite(craftCode)) return;
+            pendingCraft = craftCode;
+            if (node.dataset.globoPlace === "1") {
+                oneshot.KeyF = true;
+            }
+            sendInput();
+        });
+    });
+
+    document.querySelectorAll("[data-globo-drop]").forEach((node) => {
+        node.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const craftCode = parseInt(node.dataset.globoDrop, 10);
+            if (!Number.isFinite(craftCode)) return;
+            pendingCraft = craftCode;
+            sendInput();
+        });
+    });
+
+    document.getElementById("globo-sleep-btn").addEventListener("click", (event) => {
+        event.preventDefault();
+        sleepRequested = true;
+        sendInput();
+    });
+
+    ctx.fillStyle = "#1a1a2e";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#555";
+    ctx.font = "14px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("Connecting...", canvas.width / 2, canvas.height / 2);
+
+    window.requestAnimationFrame(pump);
+    connect();
+})();
+</script>
+</body>
+</html>

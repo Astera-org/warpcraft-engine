@@ -1,0 +1,145 @@
+name: Warpcraft Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit, branch or tag to rehearse; use a bare existing tag name when publishing"
+        type: string
+        required: true
+        default: main
+      publish:
+        description: "Publish the validated artifacts as a GitHub release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Every action is pinned to a full commit SHA; the comment names its release.
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.identity.outputs.tag }}
+      revision: ${{ steps.identity.outputs.revision }}
+    env:
+      PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.ref }}
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || (inputs.publish && format('refs/tags/{0}', inputs.ref) || inputs.ref) }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          version: "0.13.9"
+      - name: Install locked dependencies
+        run: uv sync --frozen
+      - name: CPU regression gate
+        run: uv run python -m pytest tests/ -v -n 2 --dist=loadscope -m "not h100 and not slow and not legacy" --ignore=tests/test_web_viewer_smoke.py
+      - name: Build and validate distributions
+        run: |
+          uv build --out-dir dist
+          args=(--dist-dir dist --require-approved-provenance)
+          if [[ "$PUBLISH" == true ]]; then
+            test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
+            args+=(--tag "$RELEASE_TAG")
+          fi
+          # The verifier writes dist/SHA256SUMS for both validated archives;
+          # the source archive travels with them for the artifact check below.
+          uv run python scripts/verify_distribution.py "${args[@]}"
+      - name: Record validated source
+        id: identity
+        run: |
+          printf 'tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          printf 'revision=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Retain validated artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validated-release
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  verify-artifact:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.validate.outputs.revision }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          version: "0.13.9"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validated-release
+          path: dist
+      - name: Verify downloaded artifact checksums
+        run: (cd dist && sha256sum --check SHA256SUMS)
+      - name: Install wheel outside the checkout
+        run: |
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warpcraft-wheel" uv sync --frozen --no-install-project
+          uv pip install --python "$RUNNER_TEMP/warpcraft-wheel/bin/python" --no-deps dist/*.whl
+      - name: Installed simulation and training gate
+        run: |
+          cd "$RUNNER_TEMP"
+          uv run --no-project --python "$RUNNER_TEMP/warpcraft-wheel/bin/python" python "$GITHUB_WORKSPACE/scripts/smoke_installed_package.py"
+
+  publish:
+    needs: [validate, verify-artifact]
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      VALIDATED_REVISION: ${{ needs.validate.outputs.revision }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.validate.outputs.revision }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validated-release
+          path: dist
+      - name: Publish validated immutable artifacts
+        run: |
+          git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$VALIDATED_REVISION"
+          (cd dist && sha256sum --check SHA256SUMS)
+          # Releases carry the wheel only. Its published checksum is the line
+          # the verifier recorded for the validated bytes, not a fresh hash.
+          mkdir release
+          cp dist/*.whl release/
+          grep -E '  warpcraft-[^ ]+\.whl$' dist/SHA256SUMS > release/SHA256SUMS
+          test "$(wc -l < release/SHA256SUMS)" -eq 1
+          (cd release && sha256sum --check SHA256SUMS)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release/*.whl release/SHA256SUMS
+          else
+            gh release create "$RELEASE_TAG" release/*.whl release/SHA256SUMS --verify-tag --title "$RELEASE_TAG" --generate-notes
+          fi

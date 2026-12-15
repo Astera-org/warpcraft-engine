@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+*.so
+.git/
+.gitignore
+.ruff_cache/
+.pytest_cache/
+docs/
+benchmarks/

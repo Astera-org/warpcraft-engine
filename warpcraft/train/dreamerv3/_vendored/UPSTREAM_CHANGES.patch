@@ -1,0 +1,644 @@
+--- /dev/null
++++ b/__init__.py
+@@ -0,0 +1,27 @@
++# Vendored r2dreamer source (https://github.com/NM512/r2dreamer, MIT, see
++# UPSTREAM_LICENSE). All upstream `import tools / networks / distributions /
++# rssm / optim` were rewritten to relative imports so the package loads in
++# isolation under `warpcraft.train.dreamerv3._vendored`.
++#
++# Local modifications extend imports, replay, training, model execution and
++# checkpoint support. This is a maintained fork, not an unmodified snapshot.
++# UPSTREAM_BASELINE.json pins the audited source baseline, and
++# UPSTREAM_CHANGES.patch records every local source change from that baseline.
++# The original import's exact revision is unknown; the audit does not infer it.
++from . import buffer, distributions, dreamer, networks, rssm, tools, trainer
++from .buffer import Buffer
++from .dreamer import Dreamer
++from .trainer import OnlineTrainer
++
++__all__ = [
++    "Buffer",
++    "Dreamer",
++    "OnlineTrainer",
++    "buffer",
++    "distributions",
++    "dreamer",
++    "networks",
++    "rssm",
++    "tools",
++    "trainer",
++]
+--- a/buffer.py
++++ b/buffer.py
+@@ -10,13 +10,31 @@
+         self.batch_size = int(config.batch_size)
+         self.batch_length = int(config.batch_length)
+         self.num_eps = 0
++
++        # Value-prioritized replay (optional, default off): collect from many
++        # envs, but bias the world-model's training samples toward valuable
++        # (deep-milestone) trajectories. We keep the proven uniform SliceSampler
++        # for trajectory-aware slicing and do the prioritization in pure torch:
++        # oversample K x more slices uniformly, then subselect `batch_size` of
++        # them weighted by each slice's max `milestone_depth` (+ a floor that
++        # guarantees coverage of shallow states — critical so the world model
++        # doesn't collapse onto the success manifold). `milestone_depth` is a
++        # stored field, NOT an agent observation, so no hint is injected.
++        self._prioritized = bool(getattr(config, "prioritized_replay", False))
++        self._prio_oversample = max(1, int(getattr(config, "prioritized_oversample", 4)))
++        self._prio_alpha = float(getattr(config, "prioritized_alpha", 1.0))
++        self._prio_floor = float(getattr(config, "prioritized_floor", 1.0))
++        self._draw_slices = self.batch_size * (self._prio_oversample if self._prioritized else 1)
++        self._dbg_counter = 0
++
+         self._buffer = ReplayBuffer(
+             storage=LazyTensorStorage(max_size=config.max_size, device=self.storage_device, ndim=2),
+             sampler=SliceSampler(
+-                num_slices=self.batch_size, end_key=None, traj_key="episode", truncated_key=None, strict_length=True
++                num_slices=self._draw_slices, end_key=None, traj_key="episode",
++                truncated_key=None, strict_length=True,
+             ),
+             prefetch=0,
+-            batch_size=self.batch_size * (self.batch_length + 1),  # +1 for context
++            batch_size=self._draw_slices * (self.batch_length + 1),  # +1 for context
+         )
+ 
+     def add_transition(self, data):
+@@ -26,9 +44,22 @@
+ 
+     def sample(self):
+         sample_td, info = self._buffer.sample(return_info=True)
+-        # The sampler returns a flattened batch of length B*(T+1).
+-        # (B*(T+1), ...) -> (B, T+1, ...)
+-        sample_td = sample_td.view(-1, self.batch_length + 1)
++        # The sampler returns a flattened batch of length draw_slices*(T+1).
++        # (draw_slices*(T+1), ...) -> (draw_slices, T+1, ...)
++        n = self._draw_slices
++        sample_td = sample_td.view(n, self.batch_length + 1)
++        index_full = [ind.view(n, self.batch_length + 1) for ind in info["index"]]
++
++        if self._prioritized:
++            # Value of a slice = the deepest milestone reached anywhere in it.
++            depth = sample_td["milestone_depth"].squeeze(-1).to(torch.float32)  # (n, T+1)
++            slice_val = depth.amax(dim=1)  # (n,)
++            weights = (slice_val + self._prio_floor).clamp_(min=1e-6) ** self._prio_alpha
++            sel = torch.multinomial(weights, self.batch_size, replacement=False)
++            self._log_prioritization(slice_val, sel)
++            sample_td = sample_td[sel]
++            index_full = [ind[sel] for ind in index_full]
++
+         src_dev = sample_td.device
+         if src_dev.type == "cpu" and self.device.type == "cuda":
+             sample_td = sample_td.pin_memory().to(self.device, non_blocking=True)
+@@ -38,8 +69,22 @@
+         initial = (sample_td["stoch"][:, 0], sample_td["deter"][:, 0])
+         data = sample_td[:, 1:]
+         data.set_("action", sample_td["action"][:, :-1])  # action is 1 step back
+-        index = [ind.view(-1, self.batch_length + 1)[:, 1:] for ind in info["index"]]
++        index = [ind[:, 1:] for ind in index_full]
+         return data, index, initial
++
++    def _log_prioritization(self, slice_val: torch.Tensor, sel: torch.Tensor) -> None:
++        # Periodic sanity check that prioritization is actually biasing toward
++        # deeper trajectories: selected mean depth should exceed the pool mean.
++        self._dbg_counter += 1
++        if self._dbg_counter % 500 == 0:
++            pool = float(slice_val.mean().item())
++            picked = float(slice_val[sel].mean().item())
++            print(
++                f"[replay/prioritized] pool_mean_depth={pool:.3f} "
++                f"selected_mean_depth={picked:.3f} (oversample={self._prio_oversample}, "
++                f"alpha={self._prio_alpha}, floor={self._prio_floor})",
++                flush=True,
++            )
+ 
+     def update(self, index, stoch, deter):
+         # Flatten the data
+--- a/distributions.py
++++ b/distributions.py
+@@ -2,7 +2,7 @@
+ from torch import distributions as torchd
+ from torch.nn import functional as F
+ 
+-from tools import to_f32, to_i32
++from .tools import to_f32, to_i32
+ 
+ 
+ def symlog(x):
+@@ -47,8 +47,8 @@
+         _modes = [dist.mode for dist in self.onehots]
+         return torch.cat(_modes, dim=-1)
+ 
+-    def rsample(self, sample_shape=()):
+-        _rsamples = [dist.rsample() for dist in self.onehots]
++    def rsample(self, sample_shape=(), temperature=1.0):
++        _rsamples = [dist.rsample(temperature=temperature) for dist in self.onehots]
+         return torch.cat(_rsamples, dim=-1)
+ 
+     def sample(self, **kwargs):
+--- a/dreamer.py
++++ b/dreamer.py
+@@ -1,5 +1,7 @@
+ import copy
+ import math
++import os
++import time
+ from collections import OrderedDict
+ 
+ import torch
+@@ -9,17 +11,19 @@
+ from torch.amp import GradScaler, autocast
+ from torch.optim.lr_scheduler import LambdaLR
+ 
+-import networks
+-import rssm
+-import tools
+-from networks import Projector
+-from optim import LaProp, clip_grad_agc_
+-from tools import to_f32
++from . import networks, rssm, tools
++from .networks import Projector
++from .optim import LaProp, clip_grad_agc_
++from .tools import to_f32
+ 
+ 
+ class Dreamer(nn.Module):
+     def __init__(self, config, obs_space, act_space):
+         super().__init__()
++        # Distribution/head selection below specializes this model's config.
++        # Keep the caller's catalog reusable for a second/checkpointed agent.
++        import copy
++        config = copy.deepcopy(config)
+         self.device = torch.device(config.device)
+         self.act_entropy = float(config.act_entropy)
+         self.kl_free = float(config.kl_free)
+@@ -147,7 +151,22 @@
+             betas=(config.beta1, config.beta2),
+             eps=config.eps,
+         )
+-        self._scaler = GradScaler()
++        # DREAMERV3_AMP_DTYPE selects CUDA fp16 or bf16 autocast. BF16 has
++        # the FP32 exponent width and three fewer fraction bits than FP16; it
++        # reduces range-related overflows but does not guarantee finite values.
++        import os
++        _amp_dtype_str = os.environ.get("DREAMERV3_AMP_DTYPE", "fp16").lower()
++        if _amp_dtype_str in ("bf16", "bfloat16"):
++            self._amp_dtype = torch.bfloat16
++        else:
++            self._amp_dtype = torch.float16
++        # CPU has no CUDA loss scaler. Unscaled fp16 gradients can overflow
++        # even in a single real world-model update, so CPU correctness runs
++        # use float32 while the established CUDA precision choice stays intact.
++        self._amp_enabled = self.device.type == 'cuda'
++        # Enable loss scaling only for CUDA fp16. The explicit enabled flag
++        # disables it for bf16 and CPU; GradScaler does not infer this choice.
++        self._scaler = GradScaler(enabled=(self._amp_enabled and self._amp_dtype == torch.float16))
+ 
+         def lr_lambda(step):
+             if config.warmup:
+@@ -159,8 +178,23 @@
+         self.train()
+         self.clone_and_freeze()
+         if config.compile:
+-            print("Compiling update function with torch.compile...")
+-            self._cal_grad = torch.compile(self._cal_grad, mode="reduce-overhead")
++            # DREAMERV3_COMPILE_MODE selects the compilation strategy. The default
++            # uses ordinary compilation; reduce-overhead may capture CUDA graphs
++            # with additional memory pools. Actual cost depends on model and workload.
++            _compile_mode = os.environ.get("DREAMERV3_COMPILE_MODE", "default").lower()
++            if _compile_mode not in (
++                "default",
++                "reduce-overhead",
++                "max-autotune",
++                "max-autotune-no-cudagraphs",
++            ):
++                raise ValueError(
++                    f"DREAMERV3_COMPILE_MODE must be one of "
++                    f"default/reduce-overhead/max-autotune/"
++                    f"max-autotune-no-cudagraphs, got {_compile_mode!r}"
++                )
++            print(f"Compiling update function with torch.compile(mode={_compile_mode!r})...")
++            self._cal_grad = torch.compile(self._cal_grad, mode=_compile_mode)
+ 
+     def _update_slow_target(self):
+         """Update slow-moving value target network."""
+@@ -243,8 +277,15 @@
+         return self
+ 
+     @torch.no_grad()
+-    def act(self, obs, state, eval=False):
+-        """Policy inference step."""
++    def act(self, obs, state, eval=False, temperature=1.0):
++        """Policy inference step.
++
++        `temperature` is forwarded to the actor's Gumbel-softmax `rsample`.
++        Default 1.0 = standard categorical sampling (used in training data
++        collection). Lower values sharpen the distribution toward `mode`,
++        useful for viewer playback where the full-temperature stochastic
++        noise looks erratic on a single env. Ignored when `eval=True`.
++        """
+         # obs: dict of (B, *), state: (stoch: (B, S, K), deter: (B, D), prev_action: (B, A))
+         torch.compiler.cudagraph_mark_step_begin()
+         p_obs = self.preprocess(obs)
+@@ -261,7 +302,7 @@
+         feat = self._frozen_rssm.get_feat(stoch, deter)
+         action_dist = self._frozen_actor(feat)
+         # (B, A)
+-        action = action_dist.mode if eval else action_dist.rsample()
++        action = action_dist.mode if eval else action_dist.rsample(temperature=temperature)
+         return action, TensorDict(
+             {"stoch": stoch, "deter": deter, "prev_action": action},
+             batch_size=state.batch_size,
+@@ -309,15 +350,71 @@
+ 
+     def update(self, replay_buffer):
+         """Sample a batch from replay and perform one optimization step."""
++        # Gated torch.profiler of the WM step (DREAMERV3_TORCHPROFILE=1): after
++        # 40 warmup updates, profiles a 20-update window and prints the op
++        # breakdown by CUDA time, then disables itself. Pure measurement — it
++        # never alters the batch, horizon, model, or losses. Run with
++        # --no-compile so ops attribute individually (encoder/decoder convs vs
++        # RSSM/imagination matmuls).
++        if os.environ.get("DREAMERV3_TORCHPROFILE", "0") == "1":
++            if not hasattr(self, "_tp_count"):
++                self._tp_count, self._tp = 0, None
++            self._tp_count += 1
++            if self._tp_count == 40:
++                import torch.profiler as _tprof
++                self._tp = _tprof.profile(
++                    activities=[_tprof.ProfilerActivity.CPU, _tprof.ProfilerActivity.CUDA]
++                )
++                self._tp.__enter__()
++            elif self._tp is not None and self._tp_count >= 60:
++                self._tp.__exit__(None, None, None)
++                print("[torchprofile] WM-step ops by CUDA time (20-update window):", flush=True)
++                print(self._tp.key_averages().table(sort_by="cuda_time_total", row_limit=30), flush=True)
++                self._tp = None
++                os.environ["DREAMERV3_TORCHPROFILE"] = "0"
++
++        # Optional synchronized timing attributes replay and update sections.
++        # Synchronization changes scheduling, so this diagnostic is not the
++        # normal throughput lane. Enabled by DREAMERV3_PROFILE=1.
++        _prof = os.environ.get("DREAMERV3_PROFILE", "0") == "1"
++        if _prof:
++            if not hasattr(self, "_prof_acc"):
++                self._prof_acc, self._prof_n, self._prof_every = {}, 0, 200
++            def _mark(tag, t0):
++                torch.cuda.synchronize()
++                t1 = time.perf_counter()
++                self._prof_acc[tag] = self._prof_acc.get(tag, 0.0) + (t1 - t0)
++                return t1
++            torch.cuda.synchronize()
++            _t = time.perf_counter()
++
+         data, index, initial = replay_buffer.sample()
++        if _prof:
++            _t = _mark("sample", _t)
+         torch.compiler.cudagraph_mark_step_begin()
++        # Optionally release unused cached CUDA allocations to the driver.
++        # This cannot free live tensors or guarantee that later allocations fit.
++        # DREAMERV3_EMPTY_CACHE_EVERY_UPDATES sets the cadence; zero disables it.
++        _empty_every = int(
++            os.environ.get("DREAMERV3_EMPTY_CACHE_EVERY_UPDATES", "10000")
++        )
++        if _empty_every > 0:
++            if not hasattr(self, "_update_call_count"):
++                self._update_call_count = 0
++            self._update_call_count += 1
++            if self._update_call_count % _empty_every == 0:
++                torch.cuda.empty_cache()
+         p_data = self.preprocess(data)
+         self._update_slow_target()
+         if self.rep_loss == "dreamerpro":
+             self.ema_update()
++        if _prof:
++            _t = _mark("preprocess+slowtgt", _t)
+         metrics = {}
+-        with autocast(device_type=self.device.type, dtype=torch.float16):
++        with autocast(device_type=self.device.type, dtype=self._amp_dtype, enabled=self._amp_enabled):
+             (stoch, deter), mets = self._cal_grad(p_data, initial)
++        if _prof:
++            _t = _mark("cal_grad(fwd+bwd)", _t)
+         self._scaler.unscale_(self._optimizer)  # unscale grads in params
+         if self.rep_loss == "dreamerpro" and self._ema_updates < self.freeze_prototypes_iters:
+             self._prototypes.grad.zero_()
+@@ -342,8 +439,30 @@
+             mets["opt/param_rms"] = params_rms
+             mets["opt/update_rms"] = update_rms
+         metrics.update(mets)
++        if _prof:
++            _t = _mark("optimizer_step", _t)
+         # update latent vectors in replay buffer
+         replay_buffer.update(index, stoch.detach(), deter.detach())
++        if _prof:
++            _t = _mark("buffer_update", _t)
++            self._prof_n += 1
++            if self._prof_n % self._prof_every == 0:
++                # Per-WINDOW stats (reset each print) so the one-time compile
++                # cost on the first update doesn't pollute later windows. The
++                # first window (n=200) includes torch.compile warmup — ignore
++                # it; read a later window for the steady-state breakdown.
++                w = self._prof_every
++                tot = sum(self._prof_acc.values()) or 1e-9
++                parts = " | ".join(
++                    f"{k}={1000.0 * v / w:.1f}ms({100.0 * v / tot:.0f}%)"
++                    for k, v in self._prof_acc.items()
++                )
++                print(
++                    f"[profile/update] n={self._prof_n} window={w} "
++                    f"{w / tot:.1f} upd/s avg-per-update: {parts}",
++                    flush=True,
++                )
++                self._prof_acc = {}  # reset window
+         return metrics
+ 
+     def _cal_grad(self, data, initial):
+@@ -388,13 +507,18 @@
+             # (B, T, E) -> (B*T, E)
+             x2 = embed.reshape(B * T, -1).detach()  # this detach is important
+ 
+-            x1_norm = (x1 - x1.mean(0)) / (x1.std(0) + 1e-8)
+-            x2_norm = (x2 - x2.mean(0)) / (x2.std(0) + 1e-8)
++            # Under the default fp16 autocast, 1e-8 rounds to 0 (a dead feature
++            # then divides 0 by 0) and the (B*T)-sample correlation can
++            # overflow, so this loss runs in fp32 with autocast off.
++            with torch.autocast(device_type=x1.device.type, enabled=False):
++                x1, x2 = x1.float(), x2.float()
++                x1_norm = (x1 - x1.mean(0)) / (x1.std(0) + 1e-8)
++                x2_norm = (x2 - x2.mean(0)) / (x2.std(0) + 1e-8)
+ 
+-            c = torch.mm(x1_norm.T, x2_norm) / (B * T)
+-            invariance_loss = (torch.diagonal(c) - 1.0).pow(2).sum()
+-            off_diag_mask = ~torch.eye(x1.shape[-1], dtype=torch.bool, device=x1.device)
+-            redundancy_loss = c[off_diag_mask].pow(2).sum()
++                c = torch.mm(x1_norm.T, x2_norm) / (B * T)
++                invariance_loss = (torch.diagonal(c) - 1.0).pow(2).sum()
++                off_diag_mask = ~torch.eye(x1.shape[-1], dtype=torch.bool, device=x1.device)
++                redundancy_loss = c[off_diag_mask].pow(2).sum()
+             losses["barlow"] = invariance_loss + self.barlow_lambd * redundancy_loss
+         elif self.rep_loss == "infonce":
+             # Contrastive (InfoNCE) objective between projected latent features and encoder embeddings.
+--- a/networks.py
++++ b/networks.py
+@@ -6,8 +6,8 @@
+ import torch.nn.functional as F
+ from torch import nn
+ 
+-import distributions as dists
+-from tools import weight_init_
++from . import distributions as dists
++from .tools import weight_init_
+ 
+ 
+ class LambdaLayer(nn.Module):
+@@ -394,7 +394,10 @@
+         super().__init__()
+         self.device = device
+         self.alpha = alpha
+-        self.range = torch.tensor([0.05, 0.95], device=device)
++        # A buffer, so .to() moves it with the module (a plain tensor stayed
++        # on the construction device); non-persistent, so checkpoint keys are
++        # unchanged.
++        self.register_buffer("range", torch.tensor([0.05, 0.95], device=device), persistent=False)
+         self.register_buffer("ema_vals", torch.zeros(2, dtype=torch.float32, device=self.device))
+ 
+     def __call__(self, x):
+--- a/optim/laprop.py
++++ b/optim/laprop.py
+@@ -85,7 +85,7 @@
+                 state["step"] += 1
+ 
+                 # Decay the first and second moment running average coefficient
+-                exp_avg_sq.mul_(beta2).addcmul_(1 - beta2, grad, grad)
++                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
+ 
+                 state["exp_avg_lr_1"] = state["exp_avg_lr_1"] * beta1 + (1 - beta1) * group["lr"]
+                 state["exp_avg_lr_2"] = state["exp_avg_lr_2"] * beta2 + (1 - beta2)
+@@ -98,7 +98,7 @@
+                 bias_correction2 = state["exp_avg_lr_2"]
+                 denom = exp_avg_sq
+                 if centered:
+-                    exp_mean_avg_beta2.mul_(beta2).add_(1 - beta2, grad)
++                    exp_mean_avg_beta2.mul_(beta2).add_(grad, alpha=1 - beta2)
+                     if state["step"] > self.steps_before_using_centered:
+                         mean = exp_mean_avg_beta2**2
+                         denom = denom - mean
+@@ -111,8 +111,8 @@
+ 
+                 denom = denom.div(bias_correction2).sqrt_().add_(group["eps"])
+                 step_of_this_grad = grad / denom
+-                exp_avg.mul_(beta1).add_((1 - beta1) * group["lr"], step_of_this_grad)
++                exp_avg.mul_(beta1).add_(step_of_this_grad, alpha=(1 - beta1) * group["lr"])
+ 
+-                p.data.add_(-step_size, exp_avg)
++                p.data.add_(exp_avg, alpha=-step_size)
+                 if group["weight_decay"] != 0:
+-                    p.data.add_(-group["weight_decay"], p.data)
++                    p.data.add_(p.data, alpha=-group["weight_decay"])
+--- a/rssm.py
++++ b/rssm.py
+@@ -2,9 +2,9 @@
+ from torch import distributions as torchd
+ from torch import nn
+ 
+-import distributions as dists
+-from networks import BlockLinear, LambdaLayer
+-from tools import rpad, weight_init_
++from . import distributions as dists
++from .networks import BlockLinear, LambdaLayer
++from .tools import rpad, weight_init_
+ 
+ 
+ class Deter(nn.Module):
+--- a/tools.py
++++ b/tools.py
+@@ -87,7 +87,7 @@
+     if weight.numel() == 0:
+         return
+ 
+-    # This is a torch private API, but widely used and stable.
++    # This uses a private Torch API; compatibility depends on the installed version.
+     in_num, out_num = nn_init._calculate_fan_in_and_fan_out(weight)
+ 
+     with torch.no_grad():
+@@ -304,7 +304,7 @@
+     if id(obj) in visited:
+         return optimizers_state_dicts
+     visited.add(id(obj))
+-    attrs = obj.__dict__
++    attrs = dict(obj.__dict__)
+     if isinstance(obj, torch.nn.Module):
+         attrs.update({k: attr for k, attr in obj.named_modules() if "." not in k and obj != attr})
+     for name, attr in attrs.items():
+@@ -328,7 +328,7 @@
+ 
+ 
+ def build_module_tree(module: nn.Module, module_name: str = "") -> dict:
+-    """Recursively traverse the given nn.Module and build a dictionary with."""
++    """Build a recursive module tree with direct and total parameter counts."""
+     # 1) Count direct parameters in this module
+     direct_param_count = 0
+     param_details = {}
+--- a/trainer.py
++++ b/trainer.py
+@@ -1,8 +1,12 @@
+ import torch
+ 
+-import tools
++from . import tools
+ 
+ 
++# Frames of an episode's start kept for its training video.
++TRAIN_VIDEO_MAX_FRAMES = 300
++
++
+ class OnlineTrainer:
+     def __init__(self, config, replay_buffer, logger, logdir, train_envs, eval_envs):
+         self.replay_buffer = replay_buffer
+@@ -23,14 +27,21 @@
+         self._should_log = tools.Every(config.update_log_every)
+         self._should_eval = tools.Every(self.eval_every)
+         self._action_repeat = config.action_repeat
++        # Periodic checkpoint cadence — non-upstream addition. The vendored
++        # trainer originally only saved at exit, which loses everything on a
++        # mid-run kill. Curriculum runs need an intermediate snapshot to
++        # bootstrap the next stage even if the budget hasn't elapsed. The
++        # caller of `begin()` supplies the actual save logic via callback;
++        # this just owns the "every N env steps" gate.
++        save_every_steps = float(getattr(config, "save_every_steps", 0))
++        self._should_save = tools.Every(save_every_steps) if save_every_steps else None
+ 
+     def eval(self, agent, train_step):
+-        """Run evaluation episodes.
++        """Run evaluation episodes through the upstream CPU control boundary.
+ 
+-        Environment stepping is executed on CPU to avoid GPU<->CPU synchronizations
+-        in the worker processes. Observations are moved back to GPU asynchronously
+-        (H2D with non_blocking=True) right before policy inference.
+-        """
++        Actions and done flags are copied to CPU before calling the env adapter.
++        The adapter chooses where simulation executes; returned observations
++        are transferred to the agent device for inference."""
+         print("Evaluating the policy...")
+         envs = self.eval_envs
+         agent.eval()
+@@ -47,13 +58,13 @@
+         act = agent_state["prev_action"].clone()
+         while not once_done.all():
+             steps += ~done * ~once_done
+-            # Step environments on CPU.
++            # Copy controls to the adapter's CPU-facing interface.
+             # (B, A)
+             act_cpu = act.detach().to("cpu")
+             # (B,)
+             done_cpu = done.detach().to("cpu")
+             trans_cpu, done_cpu = envs.step(act_cpu, done_cpu)
+-            # Move observations back to GPU asynchronously for the agent.
++            # Move transitions to the agent device; non_blocking permits async copies when supported.
+             # dict of (B, 1, *)
+             trans = trans_cpu.to(agent.device, non_blocking=True)
+             # (B,)
+@@ -97,16 +108,23 @@
+         self.logger.write(train_step)
+         agent.train()
+ 
+-    def begin(self, agent):
+-        """Main online training loop.
++    def begin(self, agent, save_callback=None, start_step=0):
++        """Interleave collection, replay updates, metrics and checkpoint callbacks.
+ 
+-        The loop is designed to overlap CPU environment stepping and GPU model
+-        execution. Environments are stepped on CPU, observations are pinned,
+-        then transferred to GPU with non_blocking=True.
+-        """
++        The trainer sends CPU controls to the adapter and moves returned
++        transitions to the agent device. Warpcraft's adapter still simulates
++        on its configured execution device; these control copies are retained
++        from the upstream worker-oriented interface.
++
++        start_step is the env-step count a loaded checkpoint reached: the
++        count continues from it (logs, saves) and this run trains
++        self.steps more steps on top. A loaded agent skips the pretraining
++        burst meant for a fresh one. Returns the final step count."""
+         envs = self.train_envs
+         video_cache = []
+-        step = self.replay_buffer.count() * self._action_repeat
++        step = start_step + self.replay_buffer.count() * self._action_repeat
++        end_step = start_step + self.steps
++        fresh_agent = start_step == 0
+         update_count = 0
+         # (B,)
+         done = torch.ones(envs.env_num, dtype=torch.bool, device=agent.device)
+@@ -119,7 +137,14 @@
+         agent_state = agent.get_initial_state(envs.env_num)
+         # (B, A)
+         act = agent_state["prev_action"].clone()
+-        while step < self.steps:
++        while step < end_step:
++            # Periodic checkpoint — gives curriculum runs an interruptable
++            # save point so a mid-run kill (e.g. user wants to advance to
++            # the next stage as soon as the policy has converged) doesn't
++            # drop the trained weights. Callback owns where/what to save.
++            if save_callback is not None and self._should_save is not None:
++                if self._should_save(step):
++                    save_callback(step)
+             # Evaluation
+             if self._should_eval(step) and self.eval_episode_num > 0:
+                 self.eval(agent, step)
+@@ -127,9 +152,10 @@
+             if done.any():
+                 for i, d in enumerate(done):
+                     if d and lengths[i] > 0:
+-                        if i == 0 and len(video_cache) > 0:
+-                            video = torch.stack(video_cache, axis=0)
+-                            self.logger.video("train_video", tools.to_np(video[None]))
++                        if i == 0:
++                            if len(video_cache) > 0:
++                                video = torch.stack(video_cache, axis=0)
++                                self.logger.video("train_video", tools.to_np(video[None]))
+                             video_cache = []
+                         self.logger.scalar("episode/score", returns[i])
+                         self.logger.scalar("episode/length", lengths[i])
+@@ -138,14 +164,14 @@
+             step += int((~done).sum()) * self._action_repeat  # step is based on env side
+             lengths += ~done
+ 
+-            # Step environments on CPU to avoid GPU<->CPU sync in the worker processes.
++            # Copy controls to the upstream CPU interface before adapter stepping.
+             # (B, A)
+             act_cpu = act.detach().to("cpu")
+             # (B,)
+             done_cpu = done.detach().to("cpu")
+             trans_cpu, done_cpu = envs.step(act_cpu, done_cpu)
+ 
+-            # Move observations back to GPU asynchronously for the agent.
++            # Move transitions to the agent device; non_blocking permits async copies when supported.
+             # dict of (B, 1, *)
+             trans = trans_cpu.to(agent.device, non_blocking=True)
+             # (B,)
+@@ -163,13 +189,16 @@
+             trans["stoch"] = agent_state["stoch"]
+             trans["deter"] = agent_state["deter"]
+             trans["episode"] = episode_ids  # Don't lift dim
+-            if "image" in trans:
+-                video_cache.append(trans["image"][0])
++            # Only an episode's opening frames go into the training video: a
++            # whole Diamond episode (36,000 steps) held ~442 MiB of frames on
++            # the device until it ended.
++            if "image" in trans and len(video_cache) < TRAIN_VIDEO_MAX_FRAMES:
++                video_cache.append(trans["image"][0].clone())
+             self.replay_buffer.add_transition(trans.detach())
+             returns += trans["reward"][:, 0]
+             # Update models after enough data has accumulated
+-            if step // (envs.env_num * self._action_repeat) > self.batch_length + 1:
+-                if self._should_pretrain():
++            if (step - start_step) // (envs.env_num * self._action_repeat) > self.batch_length + 1:
++                if fresh_agent and self._should_pretrain():
+                     update_num = self.pretrain
+                 else:
+                     update_num = self._updates_needed(step)
+@@ -190,3 +219,4 @@
+                         for name, param in agent._named_params.items():
+                             self.logger.histogram(name, tools.to_np(param))
+                     self.logger.write(step, fps=True)
++        return step

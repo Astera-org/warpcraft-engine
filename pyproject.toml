@@ -1,0 +1,126 @@
+[project]
+name = "warpcraft"
+version = "0.2.0"
+description = "Thousands of voxel worlds for reinforcement learning, simulated and rendered together on the GPU with NVIDIA Warp."
+readme = "README.md"
+keywords = ["reinforcement-learning", "voxel", "simulation", "gpu", "nvidia-warp", "first-person-rendering"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: GPU :: NVIDIA CUDA",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "warpcraft/train/dreamerv3/_vendored/UPSTREAM_LICENSE"]
+requires-python = ">=3.13"
+# The engine, the environments, the browser viewer, the Gymnasium wrappers and
+# the PyTorch PPO trainers. Heavier stacks are extras; generated geometry and
+# textures need none of them.
+dependencies = [
+    "gymnasium>=1.1",
+    "numpy",
+    "pillow>=13.0.0",
+    # Diamond's pregenerated worlds smooth and label terrain with scipy.ndimage.
+    "scipy",
+    "torch>=2.13",
+    # NVIDIA documents PyPI warp-lang wheels as CUDA 12.9 runtime builds.
+    # Do not model the CUDA 13 GitHub wheel as an optional dependency here:
+    # uv locks all extras together, and the direct `warp-lang+cu13` artifact can
+    # satisfy this base requirement and become the plain `uv sync` selection.
+    "warp-lang~=1.13.0",
+    "websockets",
+    # Floors past known-affected releases of Torch's own dependencies. They are
+    # declared here, not only for uv, so a pip install honours them too.
+    "filelock>=4.2.1",
+    "fsspec>=2026.6.0",
+    "setuptools>=84.1.0",
+]
+
+[project.urls]
+Repository = "https://github.com/Astera-org/warpcraft-engine"
+Issues = "https://github.com/Astera-org/warpcraft-engine/issues"
+
+[project.optional-dependencies]
+# DreamerV3 (warpcraft.train.dreamerv3): replay buffer, config and TensorBoard logs.
+train = [
+    "omegaconf",
+    "tensorboard",
+    "tensordict",
+    "torchrl",
+    "werkzeug>=3.1.9",
+]
+# JAX PPO (warpcraft.train.jax_ppo) on CPU JAX; add jax-cuda for GPU JAX.
+jax = [
+    "flax",
+    "jax",
+    "optax",
+    "msgpack>=1.2.3",
+]
+jax-cuda = [
+    "warpcraft[jax]",
+    "jax[cuda12]; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+# B3D/OBJ meshes from an asset directory (warpcraft.engine.luanti_model).
+# assimp-py has no Windows build.
+mesh = ["assimp-py; sys_platform != 'win32'"]
+# The Luanti world importer (scripts/import_luanti_world.py).
+world-import = ["zstandard"]
+# Offline memory-maze bank generation only (warpcraft/utils/generate_memory_maze_bank.py).
+# NOT needed to run the env — it loads the shipped warpcraft/env/memory_maze/bank.npz.
+memory-maze-gen = [
+    "labmaze",
+]
+
+[dependency-groups]
+# A checkout's `uv sync` installs every extra but memory-maze-gen, whose
+# labmaze has no wheels; the tests cover all of them.
+dev = ["pytest>=9.0.3", "pytest-xdist", "warpcraft[train,jax,mesh,world-import]"]
+
+[tool.uv]
+# flax's orbax-checkpoint asks for uvloop, which has no Windows build.
+override-dependencies = [
+    "uvloop; sys_platform != 'win32'",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu129"
+url = "https://download.pytorch.org/whl/cu129"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu129", marker = "sys_platform == 'linux'" }]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["warpcraft"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/warpcraft", "/scripts", "/tests", "/benchmarks",
+    "/README.md", "/LICENSE", "/THIRD_PARTY_NOTICES.md", "/CONTRIBUTING.md", "/SECURITY.md", "/pyproject.toml", "/uv.lock",
+    "/.python-version", "/Makefile", "/Dockerfile", "/Dockerfile.base", "/.dockerignore",
+]
+
+[tool.hatch.build]
+# Visual defaults come from code. Optional visual files stay in the repository
+# but are excluded from published distributions.
+exclude = ["**/*.png", "**/*.b3d", "**/*.obj", "**/*.jpg", "**/*.jpeg"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "h100: requires an NVIDIA H100 or H200 GPU and runs hardware-specific throughput checks",
+    "legacy: requires legacy external assets or workflows and is excluded by default",
+    "slow: slow tests excluded by default during development",
+]
+addopts = "-m 'not slow and not legacy'"

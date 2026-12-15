@@ -1,0 +1,259 @@
+name: Warpcraft CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# Every action is pinned to a full commit SHA; the comment names its release.
+jobs:
+  # ---------------------------------------------------------------------------
+  # Detect changes in warpcraft/
+  # ---------------------------------------------------------------------------
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      warpcraft: ${{ steps.filter.outputs.warpcraft }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 20
+      - id: filter
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+        with:
+          filters: |
+            warpcraft:
+              - "**"
+
+  # ---------------------------------------------------------------------------
+  # Run tests (CPU-only subset — GPU tests need a GPU runner)
+  # ---------------------------------------------------------------------------
+  test:
+    needs: changes
+    if: needs.changes.outputs.warpcraft == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    # xdist supplies process parallelism; keep numerical thread pools in each
+    # worker and its children from oversubscribing the CPU-only runner.
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          version: "0.13.9"
+      - name: Restore Warp kernel cache
+        id: warp-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/warp
+          key: warp-${{ runner.os }}-${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: |
+            warp-${{ runner.os }}-${{ matrix.shard }}-
+            warp-${{ runner.os }}-
+      - name: Prewarm Warp cache
+        run: |
+          uv run python scripts/prewarm_test_warp_cache.py --device cpu
+      - name: Run tests (skip GPU-only)
+        run: |
+          # Assign every test module to one shard, including nested modules.
+          shopt -s globstar
+          test_files=(tests/**/test_*.py)
+          shard_files=()
+          for index in "${!test_files[@]}"; do
+            if [[ "${test_files[index]}" != tests/test_web_viewer_smoke.py ]] && \
+                (( index % 4 == ${{ matrix.shard }} )); then
+              shard_files+=("${test_files[index]}")
+            fi
+          done
+          uv run python -m pytest "${shard_files[@]}" -v -n 2 --dist=loadscope \
+            -m "not h100 and not slow and not legacy" \
+            --durations=5 \
+            --ignore=tests/test_web_viewer_smoke.py
+      - name: Save Warp kernel cache
+        if: success() && steps.warp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/warp
+          key: ${{ steps.warp-cache.outputs.cache-primary-key }}
+
+  # ---------------------------------------------------------------------------
+  # Slow CPU suites (Globo systems, importers, benchmark CLIs), which the
+  # sharded job above deselects. GPU-only tests skip themselves here.
+  # ---------------------------------------------------------------------------
+  slow-tests:
+    needs: changes
+    if: needs.changes.outputs.warpcraft == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          version: "0.13.9"
+      - name: Restore Warp kernel cache
+        id: warp-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/warp
+          key: warp-${{ runner.os }}-slow-${{ github.sha }}
+          restore-keys: |
+            warp-${{ runner.os }}-slow-
+            warp-${{ runner.os }}-
+      - name: Prewarm Warp cache
+        run: |
+          uv run python scripts/prewarm_test_warp_cache.py --device cpu
+      - name: Run slow tests
+        run: |
+          uv run python -m pytest tests/ -v -n 4 --dist=loadscope \
+            -m "slow and not h100 and not legacy" \
+            -k "not test_cold_globo_startup_advances_the_player" \
+            --durations=10 \
+            --ignore=tests/test_web_viewer_smoke.py
+      - name: Run cold Globo startup test
+        # Compiles Globo serially into an empty cache; run alone so xdist
+        # workers do not contend for CPU against its subprocess timeout.
+        run: |
+          uv run python -m pytest \
+            tests/test_control_dynamics.py::test_cold_globo_startup_advances_the_player \
+            -m slow -v --durations=5
+      - name: Save Warp kernel cache
+        if: success() && steps.warp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/warp
+          key: ${{ steps.warp-cache.outputs.cache-primary-key }}
+
+  # ---------------------------------------------------------------------------
+  # Live web viewer: boot the real server per environment, stream frames over
+  # its WebSocket, drive it, and shut it down by signal. Runs alone so the
+  # server's startup and frame deadlines do not compete with test workers.
+  # ---------------------------------------------------------------------------
+  viewer-smoke:
+    needs: changes
+    if: needs.changes.outputs.warpcraft == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          version: "0.13.9"
+      - name: Restore Warp kernel cache
+        id: warp-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/warp
+          key: warp-${{ runner.os }}-viewer-${{ github.sha }}
+          restore-keys: |
+            warp-${{ runner.os }}-viewer-
+            warp-${{ runner.os }}-
+      - name: Prewarm Warp cache
+        run: |
+          uv run python scripts/prewarm_test_warp_cache.py --device cpu
+      - name: Run the web viewer smoke tests
+        run: |
+          uv run python -m pytest tests/test_web_viewer_smoke.py -v --durations=10
+      - name: Save Warp kernel cache
+        if: success() && steps.warp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/warp
+          key: ${{ steps.warp-cache.outputs.cache-primary-key }}
+
+  # ---------------------------------------------------------------------------
+  # Build the distributions once, validate them as a release would, and run
+  # the installed wheel with every extra and as a base install.
+  # ---------------------------------------------------------------------------
+  package:
+    needs: changes
+    if: needs.changes.outputs.warpcraft == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          version: "0.13.9"
+      - name: Restore Warp kernel cache
+        id: warp-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/warp
+          key: warp-${{ runner.os }}-package-${{ github.sha }}
+          restore-keys: |
+            warp-${{ runner.os }}-package-
+            warp-${{ runner.os }}-
+      - name: Build and validate release artifacts
+        run: |
+          uv build --out-dir dist
+          uv run --no-project python scripts/verify_distribution.py --dist-dir dist --require-approved-provenance
+      - name: Check installed wheel with every extra
+        run: |
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warpcraft-wheel" uv sync --frozen --no-install-project
+          uv pip install --python "$RUNNER_TEMP/warpcraft-wheel/bin/python" --no-deps dist/*.whl
+          cd "$RUNNER_TEMP"
+          uv run --no-project --python "$RUNNER_TEMP/warpcraft-wheel/bin/python" python "$GITHUB_WORKSPACE/scripts/smoke_installed_package.py"
+      - name: Check a base install without extras
+        run: |
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warpcraft-base" uv sync --frozen --no-dev --no-install-project
+          uv pip install --python "$RUNNER_TEMP/warpcraft-base/bin/python" --no-deps dist/*.whl
+          cd "$RUNNER_TEMP"
+          uv run --no-project --python "$RUNNER_TEMP/warpcraft-base/bin/python" python "$GITHUB_WORKSPACE/scripts/smoke_installed_package.py" --runtime-only
+      - name: Save Warp kernel cache
+        if: success() && steps.warp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/warp
+          key: ${{ steps.warp-cache.outputs.cache-primary-key }}
+
+  # ---------------------------------------------------------------------------
+  # Status gate (branch-protection friendly)
+  # ---------------------------------------------------------------------------
+  merge-ok:
+    if: always()
+    needs: [changes, test, slow-tests, viewer-smoke, package]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail when any required job fails
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1
