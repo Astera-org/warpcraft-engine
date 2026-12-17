@@ -4,7 +4,7 @@
 
 On one NVIDIA H200 rendering 64x64 RGB every step, WarpCraft runs at **1.10M steps/s in BOAD**, **324K steps/s in Diamond**, **174K steps/s in Globo**, and up to **4.71M steps/s in Memory Maze** (6.0M to 8.8M steps/s at 32x32 RGB on compact navigation tasks).
 
-[Quick Start](#quick-start) · [Benchmarks](#benchmarks) · [Environments](#built-in-environments) · [Training](#training-agents-locally) · [Library API](#using-warpcraft-as-a-library) · [Citation](#citation) · [v0.2.0 Release](https://github.com/Astera-org/warpcraft-engine/releases/tag/v0.2.0)
+[Paper](https://doi.org/10.82153/3ycd-ve43) · [Quick Start](#quick-start) · [Benchmarks](#benchmarks) · [Environments](#built-in-environments) · [Training](#training-agents-locally) · [Library API](#using-warpcraft-as-a-library) · [Citation](#citation) · [v0.2.0 Release](https://github.com/Astera-org/warpcraft-engine/releases/tag/v0.2.0)
 
 ![Four Diamond landscapes showing sunrise over trees, a snowy hillside, giant mushrooms, and a desert](docs/fig1-environments.jpg)
 
@@ -403,6 +403,9 @@ If you use WarpCraft in your research, please cite:
   title   = {{WarpCraft}: {Minecraft} at a Million Steps per Second},
   author  = {Samarchyan, Suren and Kudashov, Nikolai and Zaitsev, Denis and Krylov, Aleksandr},
   year    = {2026},
+  publisher = {The Stacks},
+  doi     = {10.82153/3ycd-ve43},
+  url     = {https://doi.org/10.82153/3ycd-ve43},
   note    = {Astera Institute, \url{https://github.com/Astera-org/warpcraft-engine}}
 }
 ```
