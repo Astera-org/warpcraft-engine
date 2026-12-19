@@ -8,12 +8,16 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 import warp as wp
-from warpcraft.engine.reset_kernels import reset_player_episode_state
 
-from warpcraft.engine.device_random import Mt19937State, mt_interval
-from warpcraft.engine.kernel_components import PlayerState, EpisodeState, SlidingWindowState, WorldStorage, ResetPolicy
-from warpcraft.engine.selected_reset_kernels import refresh_reset_player_debug
+from warpcraft.engine.constants import BLOCK_AIR
 from warpcraft.engine.contracts import PlayerDebugField, RenderDirtyState
+from warpcraft.engine.device_random import Mt19937State, mt_interval
+from warpcraft.engine.kernel_components import (
+    EpisodeState, PlayerState, ResetPolicy, SlidingWindowState, WorldLayout, WorldStorage,
+)
+from warpcraft.engine.reset_kernels import reset_player_episode_state
+from warpcraft.engine.selected_cells import SelectedCellWork, SelectedWorldCells, selected_cell, selected_cell_count
+from warpcraft.engine.selected_reset_kernels import refresh_reset_player_debug
 
 
 @wp.struct
@@ -120,27 +124,36 @@ def prepare_episode(indices: wp.array(dtype=wp.int32), bank: MazeBankView,
     state.episode_index[world] = wp.int32(wp.uint32(episode) + wp.uint32(1))
 
 
+@wp.func
+def _maze_block(bank: MazeBankView, state: MazeEpisodeView, world: int, x: int, y: int, z: int) -> wp.uint8:
+    if z < 7 or z > 10:
+        return wp.uint8(BLOCK_AIR)
+    dx, dy = x - bank.origin_x, y - bank.origin_y
+    if dx < 0 or dy < 0 or dx >= 2 * bank.walls.shape[2] or dy >= 2 * bank.walls.shape[1]:
+        return wp.uint8(BLOCK_AIR)
+    if z == 7:
+        return wp.uint8(bank.floor_block)
+    block = bank.walls[state.layout_index[world], dy // 2, dx // 2]
+    if z == 8:
+        for target in range(bank.num_targets):
+            if x == int(state.target_pos[world, target, 0]) and y == int(state.target_pos[world, target, 1]):
+                block = wp.uint8(bank.target_blocks[target])
+    return block
+
+
 @wp.kernel
-def stamp_episode(indices: wp.array(dtype=wp.int32), bank: MazeBankView,
-                  state: MazeEpisodeView, voxels: wp.array4d(dtype=wp.uint8)):
-    selected,x,y,z = wp.tid()
-    world = indices[selected]
-    if world < 0:
-        return
-    col = (x-bank.origin_x)//2
-    row = (y-bank.origin_y)//2
-    block = int(0)
-    if (x >= bank.origin_x and y >= bank.origin_y and col < bank.walls.shape[2]
-            and row < bank.walls.shape[1]):
-        if z == 7:
-            block = bank.floor_block
-        elif z >= 8 and z <= 10:
-            block = int(bank.walls[state.layout_index[world],row,col])
-        if z == 8:
-            for target in range(bank.num_targets):
-                if x == int(state.target_pos[world,target,0]) and y == int(state.target_pos[world,target,1]):
-                    block = bank.target_blocks[target]
-    voxels[world,x,y,z] = wp.uint8(block)
+def stamp_episode(work: SelectedCellWork, bank: MazeBankView, state: MazeEpisodeView,
+                  layout: WorldLayout, voxels: wp.array4d(dtype=wp.uint8), placed: wp.array4d(dtype=wp.uint8)):
+    index = wp.int64(wp.tid())
+    count = selected_cell_count(work)
+    while index < count:
+        cell = selected_cell(work, index)
+        world, x, y, z = cell[0], cell[1], cell[2], cell[3]
+        # Placement covers physical storage. Only the logical window belongs to the maze.
+        placed[world, x, y, z] = wp.uint8(0)
+        if x < layout.window_x and y < layout.window_y and z < layout.window_z:
+            voxels[world, x, y, z] = _maze_block(bank, state, world, x, y, z)
+        index += wp.int64(work.stride)
 
 
 @dataclass
@@ -149,6 +162,7 @@ class MazeResetState:
     episode: MazeEpisodeView
     player_pos: torch.Tensor
     player_yaw: torch.Tensor
+    cells: SelectedWorldCells
 
 
 def allocate_maze_reset(environment, maze_state, entries, *, maze_size: int,
@@ -202,16 +216,7 @@ def allocate_maze_reset(environment, maze_state, entries, *, maze_size: int,
     state.random.mt = view(np.zeros((n,624),dtype=np.uint32),wp.uint32)
     state.random.cursor = view(np.zeros(n,dtype=np.int32),wp.int32)
     state.order = view(np.zeros((n,targets.shape[1]),dtype=np.int32),wp.int32)
-    return MazeResetState(bank,state,positions,yaw)
-
-
-
-@wp.kernel
-def clear_maze_placed_kernel(indices: wp.array(dtype=wp.int32), placed: wp.array4d(dtype=wp.uint8)):
-    slot,x,y,z = wp.tid()
-    world = indices[slot]
-    if world >= 0:
-        placed[world,x,y,z] = wp.uint8(0)
+    return MazeResetState(bank, state, positions, yaw, SelectedWorldCells.allocate(n, environment.device))
 
 
 @wp.kernel
@@ -264,18 +269,19 @@ def reset_maze_worlds(environment, world_indices: torch.Tensor) -> None:
     indices = world_indices.to(dtype=torch.int32,device=environment.torch_device)
     runtime = environment.maze_reset
     context = build_standard_reset_inputs(environment)
+    storage = context.world_storage
     views = wp.from_torch(indices)
     wp.launch(prepare_episode,dim=indices.numel(),
         inputs=[views,runtime.bank,runtime.episode,environment.rand_seed],device=environment.device)
-    wp.launch(stamp_episode,dim=(indices.numel(),*environment.window_shape),
-        inputs=[views,runtime.bank,runtime.episode,environment.bindings.world.voxels],device=environment.device)
-    wp.launch(clear_maze_placed_kernel,dim=(indices.numel(),*environment.world.voxels.shape[1:]),
-        inputs=[views,environment.bindings.world.placed_mask],device=environment.device)
+    # Compact only the cell work. The per-world passes keep their padded selection.
+    runtime.cells.select(views)
+    runtime.cells.launch(stamp_episode, storage.placed_mask.shape[1:],
+        [runtime.bank, runtime.episode, context.world_layout, storage.voxels, storage.placed_mask])
     wp.launch(clear_maze_hash_kernel,dim=(indices.numel(),environment.edit_hash_capacity),
-        inputs=[views,context.world_storage.edits.hash_slot],device=environment.device)
+        inputs=[views,storage.edits.hash_slot],device=environment.device)
     wp.launch(finalize_maze_episode_kernel,dim=indices.numel(),
         inputs=[views,runtime.bank,runtime.episode,context.player_state,context.episode_state,
-                context.sliding_window,context.world_storage,context.reset_policy,
+                context.sliding_window,storage,context.reset_policy,
                 wp.from_torch(environment.env_state.targets_obtained),
                 # Episodes start at the movement's fixed pitch (-5.712 deg
                 # for the memory mazes' own movement), not a hardcoded one.

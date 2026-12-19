@@ -5,6 +5,7 @@ from __future__ import annotations
 #
 # These are end-to-end env tests for reset, reward schedule, render, and
 # oracle-parity-derived geometry assumptions.
+import math
 from pathlib import Path
 import sys
 
@@ -15,10 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-pytest.importorskip("warp")
+wp = pytest.importorskip("warp")
 
 from warpcraft.engine.contracts import RenderDirtyState
-from warpcraft.engine.constants import WORLD_X, WORLD_Y
+from warpcraft.engine.constants import BLOCK_DIRT, BLOCK_STONE, WORLD_X, WORLD_Y
+from warpcraft.env import new_memory_maze
 from warpcraft.env.memory_maze import (
     MEMORY_MAZE_TARGET_Z,
     VALID_MEMORY_MAZE_SIZES,
@@ -26,6 +28,7 @@ from warpcraft.env.memory_maze import (
     build_memory_maze_episode,
     create_memory_maze,
 )
+from warpcraft.resources import ResourceId
 from warpcraft.utils.debug_tensor_contract import read_player_debug_row
 from warpcraft.utils.action_tensor_contract import (
     MemoryMazeAction,
@@ -51,17 +54,18 @@ def _maze_state(environment):
     return environment.env_state
 
 
+def _make_maze_family(family, **options):
+    if family == "memory_maze":
+        return create_memory_maze(maze_size=9, **options)
+    with ResourceId("warpcraft.env.new_memory_maze", "bank.npz").path() as path:
+        return new_memory_maze.create_new_memory_maze(bank_path=path, **options)
+
+
 @pytest.mark.parametrize('family',['memory_maze','new_memory_maze'])
 def test_pending_reset_dispatch_tracks_policy_changes_and_sparse_requests(family,execution_mode):
     common=dict(num_worlds=3,auto_reset=False,exec_mode=execution_mode,
                 render_width=8,render_height=8)
-    if family=='memory_maze':
-        environment=create_memory_maze(maze_size=9,**common)
-    else:
-        from warpcraft.env.new_memory_maze import create_new_memory_maze
-        from warpcraft.resources import ResourceId
-        with ResourceId('warpcraft.env.new_memory_maze','bank.npz').path() as path:
-            environment=create_new_memory_maze(bank_path=path,**common)
+    environment = _make_maze_family(family, **common)
     try:
         for _ in range(10):
             for auto_reset in (False,True,False):
@@ -86,6 +90,124 @@ def test_pending_reset_dispatch_tracks_policy_changes_and_sparse_requests(family
                 assert torch.isfinite(environment.frame.depth).any()
     finally:
         environment.close()
+
+
+def _assert_reset_episode(env, world, counter, permanent):
+    seed = env.rand_seed + world
+    if env.env_name == "memory_maze":
+        expected = build_memory_maze_episode(env.maze_size, seed, counter, world_shape=env.window_shape)
+    else:
+        expected = new_memory_maze.build_memory_maze_episode(env.maze_bank, seed, counter, world_shape=env.window_shape)
+    expected.voxels[permanent] = BLOCK_DIRT
+    assert torch.equal(env.world.voxels[world].cpu(), torch.from_numpy(expected.voxels))
+    assert not env.world.placed_mask[world].any()
+    assert env.world.edit_count[world] == 0
+    assert (env.world.edit_hash_slot[world] == -1).all()
+
+    state = env.env_state
+    assert state.layout_seed[world] == expected.maze_seed
+    assert state.spawn_cell[world].tolist() == list(expected.spawn_cell)
+    assert state.grid_origin[world].tolist() == [expected.grid_origin_x, expected.grid_origin_y]
+    targets = torch.tensor(expected.target_positions, device=env.torch_device)
+    assert torch.equal(state.target_pos[world, :len(targets)], targets)
+    assert not state.target_pos[world, len(targets):].any()
+    assert state.current_target[world] == expected.current_target
+    assert state.targets_obtained[world] == 0
+    assert env.player.pos[world].tolist() == list(expected.spawn_pos)
+    assert env.player.yaw[world] == env.maze_reset.player_yaw[world]
+    assert float(env.player.pitch[world]) == pytest.approx(math.radians(env.movement.fixed_pitch_deg))
+    assert not env.player.vel[world].any()
+    assert not env.player.inventory[world].any()
+
+
+@pytest.mark.parametrize("family", ["memory_maze", "new_memory_maze"])
+def test_maze_reset_replays_changing_selections(family, execution_mode):
+    env = _make_maze_family(family, num_worlds=4, exec_mode=execution_mode, auto_reset=True,
+                            world_shape=(32, 40, 16), rand_seed=13, edit_capacity=8,
+                            max_episode_steps=100, render_width=16, render_height=16)
+    try:
+        state, world, player = env.env_state, env.world, env.player
+        graph = env.reset_selection.graph
+        if execution_mode == 1:
+            assert graph is not None
+        # Keep views of the original workspace across graph replays. Atomic appends can reorder IDs.
+        count = wp.to_torch(env.maze_reset.cells.count)
+        ids = wp.to_torch(env.maze_reset.cells.worlds)
+        permanent = (1, 1, 8)
+        env.edit_source_voxels([permanent], BLOCK_DIRT)
+        # The temporary override and edits beside, below and above the maze must all disappear.
+        edits = [permanent, (0, 0, 8), (16, 20, 0), (16, 20, 15)]
+        preserved = (world.voxels, world.placed_mask, world.edit_count, world.edit_hash_slot,
+                     state.layout_seed, state.spawn_cell, state.grid_origin, state.target_pos,
+                     state.current_target, state.targets_obtained, player.pos, player.yaw,
+                     player.inventory, env.frame.rgba)
+        cases = [([], []), ([0], []), ([1], [3]), ([0, 1, 2, 3], []), ([], [2])]
+        for explicit, automatic in cases * 10:
+            selected = explicit + automatic
+            untouched = [w for w in range(env.num_worlds) if w not in selected]
+            env.edit_voxels(edits, BLOCK_STONE)
+            assert (world.edit_count == len(edits)).all()
+            world.placed_mask.fill_(1)
+            player.inventory[:, 7] = 3
+            state.targets_obtained.fill_(2)
+            env.render()
+            counters = state.episode_index.tolist()
+            expected_steps = player.step_count + 1
+            expected_steps[selected] = 0
+            before = [tensor[untouched] for tensor in preserved]
+            before_depth = env.frame.depth[untouched]
+
+            env.episode.reset[explicit] = 1
+            player.step_count[automatic] = env.max_episode_steps - 1
+            env.step()
+
+            assert env.reset_selection.graph is graph
+            assert not env.episode.reset.any()
+            assert torch.equal(player.step_count, expected_steps)
+            terminal = [int(w in automatic) for w in range(env.num_worlds)]
+            assert env.episode.done.tolist() == env.episode.time_limit.tolist() == terminal
+            assert state.episode_index.tolist() == [n + int(w in selected) for w, n in enumerate(counters)]
+            if selected:
+                assert count.item() == len(selected)
+                assert sorted(ids[:len(selected)].tolist()) == sorted(selected)
+                assert (env.episode.render_dirty[selected] == int(RenderDirtyState.VISUALS_INVALIDATED)).all()
+            for w in selected:
+                _assert_reset_episode(env, w, counters[w], permanent)
+
+            env.render()
+            for tensor, snapshot in zip(preserved, before):
+                assert torch.equal(tensor[untouched], snapshot)
+            # A first idle step rounds fixed pitch slightly differently from reset.
+            torch.testing.assert_close(env.frame.depth[untouched], before_depth, atol=1e-6, rtol=1e-6)
+            rgba, depth = env.frame.rgba.clone(), env.frame.depth.clone()
+            assert torch.equal(rgba[:, 0, 0, :3], state.target_border_colors[state.current_target.long()])
+            assert torch.isfinite(depth).flatten(1).any(1).all()
+            env.render(force=True)
+            assert torch.equal(env.frame.rgba, rgba)
+            assert torch.equal(env.frame.depth, depth)
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("family", ["memory_maze", "new_memory_maze"])
+def test_maze_reset_clears_placement_halo_without_stamping_it(family, execution_mode, monkeypatch):
+    monkeypatch.setattr(f"warpcraft.env.{family}.MemoryMaze.window_halo", 4)
+    env = _make_maze_family(family, num_worlds=3, exec_mode=execution_mode, auto_reset=False,
+                            world_shape=(32, 40, 16), render_width=8, render_height=8)
+    try:
+        voxels, placed = env.world.voxels, env.world.placed_mask
+        assert placed.shape[1:] == (40, 48, 16)
+        voxels.fill_(BLOCK_STONE)
+        placed.fill_(1)
+        env.reset([0, 2])
+        assert not placed[[0, 2]].any()
+        assert placed[1].all()
+        assert (voxels[1] == BLOCK_STONE).all()
+        assert (voxels[:, env.window_x:] == BLOCK_STONE).all()
+        assert (voxels[:, :, env.window_y:] == BLOCK_STONE).all()
+        assert not voxels[[0, 2], :env.window_x, :env.window_y, 0].any()
+    finally:
+        env.close()
 
 
 def test_memory_maze_accepts_resized_runtime_window() -> None:
@@ -557,13 +679,7 @@ def test_a_render_that_skips_a_world_leaves_its_target_border_alone(family,execu
     # border on every world whenever it got one slot per world, so a skipped
     # world's cached frame took the new target's border colour.
     common=dict(num_worlds=2,auto_reset=False,exec_mode=execution_mode,render_width=16,render_height=16)
-    if family=='memory_maze':
-        environment=create_memory_maze(maze_size=9,**common)
-    else:
-        from warpcraft.env.new_memory_maze import create_new_memory_maze
-        from warpcraft.resources import ResourceId
-        with ResourceId('warpcraft.env.new_memory_maze','bank.npz').path() as path:
-            environment=create_new_memory_maze(bank_path=path,**common)
+    environment = _make_maze_family(family, **common)
     try:
         environment.step()
         environment.render(force=True)
@@ -620,7 +736,6 @@ def test_an_unlimited_maze_episode_does_not_time_out(tmp_path) -> None:
 def test_a_maze_episode_starts_at_the_movement_s_fixed_pitch() -> None:
     # The maze reset wrote a hardcoded -5.712 deg pitch whatever movement the
     # environment had, and create_memory_maze refused a movement at all.
-    import math
     from dataclasses import replace
 
     from warpcraft.env.memory_maze.env import MEMORY_MAZE_MOVEMENT
