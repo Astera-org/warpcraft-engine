@@ -806,10 +806,7 @@ img.pixel-icon {
         </div>
     </div>
 </div>
-<div id="controls-hint">
-    WASD move &middot; arrows or mouse look &middot; Space jump &middot;
-    E break &middot; F place &middot; R restart &middot; / or T console
-</div>
+<div id="controls-hint"></div>
 <div id="console-row">
     <div id="console-input-wrap">
         <input id="console-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/command">
@@ -1039,6 +1036,7 @@ img.pixel-icon {
     let minimapShowTrail = localStorage.getItem("config_minimap_trail") !== "0";
     let minimapShowFog = localStorage.getItem("config_minimap_fog") === "1";
     const statusEl = document.getElementById("status");
+    const controlsHintEl = document.getElementById("controls-hint");
     const overlayEl = document.getElementById("overlay");
     const actionLogEl = document.getElementById("action-log");
     const MAX_LOG_LINES = 200;
@@ -1664,6 +1662,9 @@ img.pixel-icon {
             if (typeof event.data === "string") {
                 try {
                     const msg = JSON.parse(event.data);
+                    if (typeof msg.controls_hint === "string") {
+                        controlsHintEl.textContent = msg.controls_hint;
+                    }
                     if (msg.log && Array.isArray(msg.log)) {
                         appendLog(msg.log);
                     }
@@ -1696,6 +1697,7 @@ img.pixel-icon {
 
         ws.onclose = () => {
             connected = false;
+            controlsHintEl.textContent = "";
             decodeInFlight = false;
             queuedFrameData = null;
             minimapLayout = null;

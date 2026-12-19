@@ -1053,6 +1053,45 @@ class ViewerRuntime:
         return buf.getvalue()
 
 
+def viewer_controls_hint(environment: object, *, policy_driven: bool) -> str:
+    common = "R restart · / or T console"
+    if policy_driven:
+        return common
+
+    movement = environment.movement
+    if movement.allow_strafe:
+        hints = ["WASD move" if movement.allow_backward else "WAD move"]
+    else:
+        hints = ["W/S move" if movement.allow_backward else "W forward"]
+
+    # ViewerRuntime.advance maps A/D to turns when strafing is disabled.
+    if movement.allow_pitch:
+        if not movement.allow_strafe:
+            hints.append("A/D turn")
+        hints.append("arrows or mouse look")
+    else:
+        hints.append("←/→ or mouse turn" if movement.allow_strafe else "A/D, ←/→ or mouse turn")
+    if movement.allow_jump:
+        hints.append("Space jump")
+
+    if environment.allows_interaction:
+        if environment.env_name == "boad":
+            hints.append("E collect")
+        elif environment.env_name == "globo":
+            hints.extend(("E interact", "F use selected slot", "Q drop"))
+        elif environment.env_name == "diamond":
+            hints.extend(("E break", "F place selected block"))
+        else:
+            hints.append("E break")
+            # Rooms start with blocks to place. Imported worlds start empty.
+            inventory = environment.starting_inventory
+            if inventory.selected_block > 0 and inventory.selected_count > 0:
+                hints.append("F place")
+
+    hints.append(common)
+    return " · ".join(hints)
+
+
 def _format_hud_value(value: float) -> str:
     return str(int(round(float(value))))
 
@@ -1470,6 +1509,8 @@ async def ws_handler(websocket, runtime: ViewerRuntime, *, target_fps: float) ->
                     if latest_log:
                         log_lines = log_lines + latest_log
             msg = {}
+            if last_sent_sequence == 0:
+                msg["controls_hint"] = controls_hint
             if log_lines:
                 msg["log"] = list(log_lines)
             if runtime._diamond_ui_state is not None:
@@ -1489,6 +1530,7 @@ async def ws_handler(websocket, runtime: ViewerRuntime, *, target_fps: float) ->
     try:
         async with runtime.client_lock:
             await on_worker(runtime.reset)
+            controls_hint = viewer_controls_hint(runtime.environment, policy_driven=runtime.policy is not None)
             recv_task = asyncio.create_task(recv_loop())
             render_task = asyncio.create_task(render_loop())
             send_task = asyncio.create_task(send_loop())
