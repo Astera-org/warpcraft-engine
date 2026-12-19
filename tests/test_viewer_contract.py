@@ -28,7 +28,13 @@ from warpcraft.utils.action_tensor_contract import ActionStep, InteractAction, L
 from warpcraft.utils.viewer_constants import DEFAULT_TARGET_FPS, viewer_frame_interval_s
 from warpcraft.utils.viewer_input_contract import VIEWER_MESSAGE_KEYS, snapshot_viewer_message, viewer_message_to_action_step
 from warpcraft.utils.viewer_tuning import VIEWER_LOOK_DELTA_DEG, VIEWER_PITCH_LOOK_DELTA_DEG, viewer_tuned_movement
-from warpcraft.utils.web_viewer import LatestFrameMailbox, ViewerRuntime, prepare_runtime_for_viewer, viewer_hud_lines
+from warpcraft.utils.web_viewer import (
+    LatestFrameMailbox,
+    ViewerRuntime,
+    prepare_runtime_for_viewer,
+    viewer_controls_hint,
+    viewer_hud_lines,
+)
 
 
 def test_viewer_startup_preserves_fresh_episode_and_first_steps(execution_mode):
@@ -235,6 +241,55 @@ def test_snapshot_viewer_message_reads_and_consumes_continuous_look_deltas() -> 
 def test_continuous_look_deltas_do_not_touch_discrete_action_lanes() -> None:
     step = viewer_message_to_action_step({"look_yaw_delta": 30.0, "look_pitch_delta": 10.0})
     assert step == ActionStep(LocomotionAction.NOOP, LookAction.NOOP, InteractAction.NOOP)
+
+
+@pytest.mark.parametrize(("name", "controls"), [
+    ("memory_maze", "W forward · A/D, ←/→ or mouse turn"),
+    ("new_memory_maze", "W forward · A/D, ←/→ or mouse turn"),
+    ("escape_room", "WASD move · arrows or mouse look · Space jump · E break · F place"),
+    ("many_rooms", "WASD move · arrows or mouse look · Space jump · E break · F place"),
+    ("boad", "WASD move · arrows or mouse look · Space jump · E collect"),
+    ("diamond", "WASD move · arrows or mouse look · Space jump · E break · F place selected block"),
+    ("globo", "WASD move · arrows or mouse look · Space jump · E interact · F use selected slot · Q drop"),
+])
+def test_viewer_controls_hint_matches_the_playable_environment(name, controls):
+    from warpcraft.utils.web_viewer import create_environment
+
+    runtime = create_environment(
+        name, world_path=None, exec_mode=0, gpu_id=0, render_width=16, render_height=16,
+        diamond_world_seed=42, world_seed=42,
+    )
+    try:
+        common = "R restart · / or T console"
+        assert viewer_controls_hint(runtime.environment, policy_driven=False) == f"{controls} · {common}"
+        assert viewer_controls_hint(runtime.environment, policy_driven=True) == common
+    finally:
+        runtime.worker.shutdown(wait=True)
+        runtime.environment.close()
+
+
+def test_viewer_controls_hint_respects_independent_movement_and_interaction_settings():
+    from types import SimpleNamespace
+    from warpcraft.engine.runtime_policy import MovementConfig
+
+    env = SimpleNamespace(env_name="escape_room", allows_interaction=False,
+                          movement=MovementConfig(allow_strafe=False, allow_jump=False))
+    assert viewer_controls_hint(env, policy_driven=False) == (
+        "W/S move · A/D turn · arrows or mouse look · R restart · / or T console"
+    )
+    env.movement = MovementConfig(allow_backward=False, allow_pitch=False)
+    assert viewer_controls_hint(env, policy_driven=False) == (
+        "WAD move · ←/→ or mouse turn · Space jump · R restart · / or T console"
+    )
+
+
+def test_web_viewer_client_displays_the_hint_for_the_current_connection():
+    from warpcraft.utils.web_viewer import CLIENT_HTML
+
+    assert '<div id="controls-hint"></div>' in CLIENT_HTML
+    assert "WASD move" not in CLIENT_HTML
+    assert "controlsHintEl.textContent = msg.controls_hint;" in CLIENT_HTML
+    assert 'controlsHintEl.textContent = "";' in CLIENT_HTML.split("ws.onclose =")[1]
 
 
 def test_web_viewer_client_sends_continuous_mouse_look_without_axis_stepping() -> None:
@@ -508,6 +563,48 @@ def _viewer_runtime_on_a_worker():
     runtime = ViewerRuntime(environment=env, action_t=env.episode.action, reset_t=env.episode.reset,
                             client_lock=asyncio.Lock(), worker=ThreadPoolExecutor(max_workers=1))
     return env, runtime
+
+
+def test_controls_hint_precedes_the_first_frame_once_per_connection_even_after_restart():
+    from warpcraft.utils.viewer_minimap import MinimapSnapshot
+    from warpcraft.utils.web_viewer import ws_handler
+
+    class RestartSocket(_FakeViewerSocket):
+        frames = 0
+
+        async def send(self, payload):
+            await super().send(payload)
+            if isinstance(payload, bytes):
+                self.frames += 1
+                if self.frames == 1:
+                    await self.incoming.put(json.dumps({"reset": True}))
+                elif self.frames == 4:
+                    await self.incoming.put(None)
+
+    env, runtime = _viewer_runtime_on_a_worker()
+    runtime.minimap_provider = lambda env, revision: MinimapSnapshot({"agent": [1, 2]}, 1)
+    runtime.refresh_minimap()
+
+    async def scenario():
+        for _ in range(2):
+            socket = RestartSocket()
+            await asyncio.wait_for(ws_handler(socket, runtime, target_fps=30.0), timeout=10)
+            first = json.loads(socket.sent[0])
+            # The default imported-world runtime has no placement inventory.
+            assert first["controls_hint"] == (
+                "WASD move · arrows or mouse look · Space jump · E break · R restart · / or T console"
+            )
+            assert first["minimap"]["agent"] == [1, 2]
+            assert socket.sent[1].startswith(b"\xff\xd8")
+            later = [json.loads(msg) for msg in socket.sent[2:] if isinstance(msg, str)]
+            assert any("=== GAME RESTARTED ===" in msg.get("log", []) for msg in later)
+            assert all("controls_hint" not in msg for msg in later)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        runtime.worker.shutdown(wait=True)
+        env.close()
 
 
 def test_a_slow_viewer_tick_leaves_the_event_loop_free():
