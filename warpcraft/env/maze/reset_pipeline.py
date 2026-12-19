@@ -126,8 +126,6 @@ def prepare_episode(indices: wp.array(dtype=wp.int32), bank: MazeBankView,
 
 @wp.func
 def _maze_block(bank: MazeBankView, state: MazeEpisodeView, world: int, x: int, y: int, z: int) -> wp.uint8:
-    if z < 7 or z > 10:
-        return wp.uint8(BLOCK_AIR)
     dx, dy = x - bank.origin_x, y - bank.origin_y
     if dx < 0 or dy < 0 or dx >= 2 * bank.walls.shape[2] or dy >= 2 * bank.walls.shape[1]:
         return wp.uint8(BLOCK_AIR)
@@ -152,7 +150,11 @@ def stamp_episode(work: SelectedCellWork, bank: MazeBankView, state: MazeEpisode
         # Placement covers physical storage. Only the logical window belongs to the maze.
         placed[world, x, y, z] = wp.uint8(0)
         if x < layout.window_x and y < layout.window_y and z < layout.window_z:
-            voxels[world, x, y, z] = _maze_block(bank, state, world, x, y, z)
+            # Skip passing the bank and episode structs by value on CPU for air-only layers.
+            if z < 7 or z > 10:
+                voxels[world, x, y, z] = wp.uint8(BLOCK_AIR)
+            else:
+                voxels[world, x, y, z] = _maze_block(bank, state, world, x, y, z)
         index += wp.int64(work.stride)
 
 
