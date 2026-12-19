@@ -251,16 +251,29 @@ class DiamondMobRuntime:
         dev = env.torch_device
         device_str = env.device
 
-        self._hostile_slot_count = (
-            int(hostile_cap) if hostile_cap is not None else self._DEFAULT_HOSTILE_CAP
-        )
+        # Reserve a stable passive prefix (including off-window homes) and a
+        # hostile tail that can fill at night. Only generated homes use passive_cap.
+        hostile_slots = self._DEFAULT_HOSTILE_CAP if hostile_cap is None else int(hostile_cap)
+        self._hostile_slot_count = min(MAX_MOBS, max(0, hostile_slots))
+        if self._passive_source == "metadata":
+            self._mob_positions = env.world_metadata.get("mob_positions", []) or []
+            passive_slots = len(self._mob_positions)
+        else:
+            self._mob_positions = []
+            passive_slots = max(0, int(passive_cap))
+        self._passive_count = min(passive_slots, MAX_MOBS - self._hostile_slot_count)
+        self._hostile_slot_start = self._passive_count
+        self._mob_render_count = self._passive_count + self._hostile_slot_count
+        # Keep Warp views backed even when there are no logical slots.
+        self._mob_capacity = max(1, self._mob_render_count)
+        mob_shape = (N, self._mob_capacity)
 
-        self.mobs = MobState.allocate(num_worlds=N, max_mobs=MAX_MOBS, device=dev)
+        self.mobs = MobState.allocate(num_worlds=N, max_mobs=self._mob_capacity, device=dev)
         self._hostile_reset_epoch = torch.zeros(env.num_worlds, dtype=torch.int32, device=env.torch_device)
         self._mob_warp_views = self.mobs.to_warp()
         self._mob_storage = make_mob_storage(
             type("_DiamondMobViews", (), self._mob_warp_views)(),
-            max_mobs=MAX_MOBS,
+            max_mobs=self._mob_capacity,
         )
 
         self._mob_tick_snapshot = allocate_mob_tick_snapshot(self._mob_storage)
@@ -289,27 +302,18 @@ class DiamondMobRuntime:
         self._cached_camera = make_camera_basis(env.bindings.camera)
         self._cached_frame = make_frame_targets(env.bindings.frame)
 
-        max_passive_slots = max(0, MAX_MOBS - self._hostile_slot_count)
-        if self._passive_source == "metadata":
-            self._mob_positions = env.world_metadata.get("mob_positions", []) or []
-            self._passive_count = int(min(len(self._mob_positions), max_passive_slots))
-        else:
-            self._mob_positions = []
-            self._passive_count = int(min(passive_cap, max_passive_slots))
-        self._hostile_slot_start = int(self._passive_count)
-        self._mob_render_count = int(self._passive_count + self._hostile_slot_count)
         # Screen-tile lists for the mob overlay, sized for every renderable slot.
         self._tile_bins = MobTileBins.allocate(
             num_worlds=N, render_width=env.render_width, render_height=env.render_height,
-            max_mobs=self._mob_render_count, device=device_str,
+            max_mobs=self._mob_capacity, device=device_str,
         )
 
-        self._initial_sx = torch.zeros((N, MAX_MOBS), dtype=torch.int32, device=dev)
-        self._initial_sy = torch.zeros((N, MAX_MOBS), dtype=torch.int32, device=dev)
-        self._initial_sz = torch.zeros((N, MAX_MOBS), dtype=torch.int32, device=dev)
-        self._initial_species = torch.zeros((N, MAX_MOBS), dtype=torch.int32, device=dev)
-        self._initial_hp = torch.zeros((N, MAX_MOBS), dtype=torch.float32, device=dev)
-        self._initial_alive = torch.zeros((N, MAX_MOBS), dtype=torch.int32, device=dev)
+        self._initial_sx = torch.zeros(mob_shape, dtype=torch.int32, device=dev)
+        self._initial_sy = torch.zeros(mob_shape, dtype=torch.int32, device=dev)
+        self._initial_sz = torch.zeros(mob_shape, dtype=torch.int32, device=dev)
+        self._initial_species = torch.zeros(mob_shape, dtype=torch.int32, device=dev)
+        self._initial_hp = torch.zeros(mob_shape, dtype=torch.float32, device=dev)
+        self._initial_alive = torch.zeros(mob_shape, dtype=torch.int32, device=dev)
         self._species_max_hp = torch.tensor(
             [s.max_hp for s in catalog], dtype=torch.float32, device=dev,
         )
@@ -344,7 +348,7 @@ class DiamondMobRuntime:
         self._passive_seed_count = torch.zeros((N,), dtype=torch.int32, device=dev)
         self._passive_seed_count_wp = wp.from_torch(self._passive_seed_count, dtype=wp.int32)
 
-        self._passive_freelist = torch.zeros((N, MAX_MOBS), dtype=torch.int32, device=dev)
+        self._passive_freelist = torch.zeros(mob_shape, dtype=torch.int32, device=dev)
         self._passive_free_count = torch.zeros((N,), dtype=torch.int32, device=dev)
         self._passive_free_cursor = torch.zeros((N,), dtype=torch.int32, device=dev)
         self._passive_freelist_wp = wp.from_torch(self._passive_freelist, dtype=wp.int32)
@@ -406,7 +410,7 @@ class DiamondMobRuntime:
         self._cached_materials = make_block_rules(env.bindings.materials)
         self._cached_sliding = engine_api.build_runtime_sliding_component(env)
         self._cached_mob_config = make_mob_config(
-            max_mobs=max(1, self._mob_render_count),
+            max_mobs=self._mob_capacity,
             walk_speed=float(env.movement.move_speed),
             gravity=-9.81,
             dt=SIMULATION_DT,
@@ -428,9 +432,7 @@ class DiamondMobRuntime:
         self._passive_seeded_origin_x = env.sliding.window_origin_x.clone()
         self._passive_seeded_origin_y = env.sliding.window_origin_y.clone()
 
-        self._mob_in_window_indices = torch.zeros(
-            (N, MAX_MOBS), dtype=torch.int32, device=dev,
-        )
+        self._mob_in_window_indices = torch.zeros(mob_shape, dtype=torch.int32, device=dev)
         self._mob_in_window_count = torch.zeros((N,), dtype=torch.int32, device=dev)
         self._mob_in_window_indices_wp = wp.from_torch(self._mob_in_window_indices, dtype=wp.int32)
         self._mob_in_window_count_wp = wp.from_torch(self._mob_in_window_count, dtype=wp.int32)
@@ -573,13 +575,21 @@ class DiamondMobRuntime:
                           self._passive_freelist_wp,chunks_x*chunks_y*4],device=env.device)
 
     def seed_pending(self, reset_idx: torch.Tensor) -> None:
-        if self._mob_render_count == 0 or reset_idx.numel() == 0:
+        if reset_idx.numel() == 0:
             return
         from .mob_reset import reset_mobs_kernel
-        wp.launch(reset_mobs_kernel, dim=(reset_idx.numel(), max(MAX_MOBS, self._max_projectiles)),
-                  inputs=[wp.from_torch(reset_idx.to(torch.int32)), self._reset_templates,
-                          self._reset_homes, self._mob_storage, self._projectile_storage,
-                          self._cached_sliding, self._cached_geometry, wp.from_torch(self._hostile_reset_epoch)], device=self.env.device)
+
+        # The kernel also clears every projectile, even in a world with no mobs.
+        wp.launch(
+            reset_mobs_kernel,
+            dim=(reset_idx.numel(), max(self._mob_capacity, self._max_projectiles)),
+            inputs=[
+                wp.from_torch(reset_idx.to(torch.int32)), self._reset_templates,
+                self._reset_homes, self._mob_storage, self._projectile_storage,
+                self._cached_sliding, self._cached_geometry, wp.from_torch(self._hostile_reset_epoch),
+            ],
+            device=self.env.device,
+        )
 
     def shift_for_window_slide(self) -> None:
         """Shift all live mobs by the per-world window-origin delta.

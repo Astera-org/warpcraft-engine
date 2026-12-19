@@ -22,6 +22,7 @@ from warpcraft.engine.constants import (
     BLOCK_FURNACE,
     BLOCK_IRON_ORE,
 )
+from warpcraft.engine.mobs.constants import MAX_PROJECTILES
 from warpcraft.env.diamond.kernels import MILESTONE_FURNACE, MILESTONE_IRON_ORE
 from warpcraft.train.ppo.go_explore import GoExploreArchive
 
@@ -82,6 +83,10 @@ def test_streamed_restart_preserves_mob_species_and_health_after_reactivation(ex
                 _rl_view(env), device=env.torch_device, capacity=1, restore_fraction=1.,
             )
             archive.observe()
+            (snapshot,) = archive._cells.values()
+            assert snapshot["mobs.pos"].shape == (274, 3)
+            assert snapshot["mob_window._initial_species"].shape == (274,)
+            assert snapshot["mob_window._home_sx"].shape == (274,)
             env.reset()
             assert ((runtime._initial_species[0, :passive_count] != species) & active).any()
             assert archive.restore(torch.tensor([0], device=env.torch_device)) == 1
@@ -119,27 +124,44 @@ def test_restart_restores_actor_clock_and_bounds_archive_storage(execution_mode)
     env = create_diamond_env(source_world=source, world_gen_mode=WorldGenMode.PROVIDED,
         world_shape=(32,32,32), num_worlds=2, auto_reset=False, exec_mode=execution_mode,
         spawn_xy_jitter_radius=0, render_width=8, render_height=8)
-    archive = GoExploreArchive(_rl_view(env), device=env.torch_device, capacity=2, restore_fraction=1.)
+    runtime = env._mob_runtime
     try:
         for _ in range(10):
             archive = GoExploreArchive(_rl_view(env), device=env.torch_device, capacity=2, restore_fraction=1.)
             env.reset()
             env.time_of_day.fill_(.7)
-            env._mob_runtime.mobs.hp[:,0] = 3.
+            runtime.mobs.hp[:, 0] = 3.0
+            env.player.health.fill_(0.75)
             env.step()
+            # Keep an arrow in a slot beyond the 19 mob slots.
+            runtime.projectiles.pos[:, -1] = env.player.pos + env.player.pos.new_tensor([0., 3., 1.5])
+            runtime.projectiles.life[:, -1] = 1.0
+            runtime.projectiles.alive[:, -1] = 1
+            runtime.projectiles.spawn_head.fill_(MAX_PROJECTILES - 1)
             archive.observe()
+            (snapshot,) = archive._cells.values()
+            assert snapshot["mobs.pos"].shape == (19, 3)
+            assert snapshot["mob_window._mob_in_window_indices"].shape == (19,)
+            assert snapshot["mob_window._passive_freelist"].shape == (19,)
+            assert snapshot["projectiles.alive"].shape == (MAX_PROJECTILES,)
             traces = []
             for _ in range(2):
                 env.reset([0])
+                assert not runtime.projectiles.alive[0, -1]
                 assert archive.restore(torch.tensor([0], device=env.torch_device)) == 1
-                assert float(env._mob_runtime.mobs.hp[0,0]) == 3.
+                assert float(runtime.mobs.hp[0, 0]) == 3.0
+                assert runtime.projectiles.alive[0, -1] == 1
+                assert runtime.projectiles.spawn_head[0] == MAX_PROJECTILES - 1
+                assert env.player.health[0] == 0.75
                 env.render(force=True)
                 trace = []
                 for _ in range(3):
                     env.step()
                     env.render(force=True)
-                    trace.append((env.frame.rgba[0].clone(), env.player.pos[0].clone(),
-                                  env._mob_runtime.mobs.pos[0].clone(), env.time_of_day[0].clone()))
+                    trace.append(tuple(field[0].clone() for field in (
+                        env.frame.rgba, env.player.pos, env.player.health, env.time_of_day,
+                        runtime.mobs.pos, runtime.mobs.alive, runtime.mobs.species_id, runtime.mobs.hp,
+                    )))
                 traces.append(trace)
             for first, second in zip(*traces):
                 for left, right in zip(first, second):
@@ -161,8 +183,8 @@ def test_restart_restores_actor_clock_and_bounds_archive_storage(execution_mode)
             pristine.observe()
             assert pristine.storage_bytes < archive.storage_bytes
             env.reset([0])
+            runtime.projectiles.alive[0, -1] = 1
             assert pristine.restore(torch.tensor([0], device=env.torch_device)) == 1
-            runtime = env._mob_runtime
             expected_x = runtime._initial_sx[0,0] - env.sliding.window_origin_x[0] + .5
             assert runtime.mobs.pos[0,0,0] == expected_x
             assert not runtime.mobs.alive[0,0]
