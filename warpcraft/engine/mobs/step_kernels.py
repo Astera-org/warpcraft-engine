@@ -370,15 +370,25 @@ def _mob_dest_blocked_liquid(
     if materials.is_drownable[b0] != wp.uint8(0):
         return 1
     b1 = get_block_by_window_coords(
-        window, world, grid_coord(x_hi, y_hi, dest_foot_z), shape,
+        window, world, grid_coord(x_hi, y_lo, dest_foot_z), shape,
     )
     if materials.is_drownable[b1] != wp.uint8(0):
         return 1
-    feet_level_z = int(wp.floor(cz))
     b2 = get_block_by_window_coords(
-        window, world, grid_coord(int(wp.floor(cx)), int(wp.floor(cy)), feet_level_z), shape,
+        window, world, grid_coord(x_lo, y_hi, dest_foot_z), shape,
     )
     if materials.is_drownable[b2] != wp.uint8(0):
+        return 1
+    b3 = get_block_by_window_coords(
+        window, world, grid_coord(x_hi, y_hi, dest_foot_z), shape,
+    )
+    if materials.is_drownable[b3] != wp.uint8(0):
+        return 1
+    feet_level_z = int(wp.floor(cz))
+    b_feet = get_block_by_window_coords(
+        window, world, grid_coord(int(wp.floor(cx)), int(wp.floor(cy)), feet_level_z), shape,
+    )
+    if materials.is_drownable[b_feet] != wp.uint8(0):
         return 1
     return 0
 
